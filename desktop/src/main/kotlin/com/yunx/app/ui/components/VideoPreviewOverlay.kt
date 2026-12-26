@@ -698,6 +698,9 @@ private object JavaFxRuntime {
 internal object PreviewFullscreen {
     var windowState: WindowState? = null
 
+    /** 全屏状态（Main 据此切换无边框窗口，实现真全屏） */
+    val isActive = mutableStateOf(false)
+
     /** 主窗口（退出全屏 / 还原窗口矩形都要真实窗口，只靠 WindowState 不可靠） */
     var window: java.awt.Window? = null
 
@@ -725,18 +728,8 @@ internal object PreviewFullscreen {
             // 真全屏但不用系统级全屏（WindowPlacement.Fullscreen）：Windows 上进出后
             // Compose 渲染表面不重建，界面按全屏比例残留、窗口矩形错乱（实测画面只剩一半）。
             // 改为把窗口矩形撑到整块屏幕（含任务栏区域）+ 置顶，进出只是普通尺寸变化。
-            state?.placement = WindowPlacement.Floating
-            if (win != null) {
-                val screen = win.graphicsConfiguration?.bounds
-                SwingUtilities.invokeLater {
-                    runCatching {
-                        if (screen != null) win.bounds = screen
-                        win.isAlwaysOnTop = true
-                        win.validate()
-                        win.repaint()
-                    }
-                }
-            }
+            isActive.value = true
+            state?.placement = WindowPlacement.Fullscreen
         } else {
             if (!active) return
             active = false
@@ -744,7 +737,7 @@ internal object PreviewFullscreen {
             val bounds = previousBounds
             previousPlacement = WindowPlacement.Floating
             previousBounds = null
-            runCatching { win?.isAlwaysOnTop = false }
+            isActive.value = false
             if (wasMaximized) {
                 state?.placement = WindowPlacement.Maximized
             } else {
