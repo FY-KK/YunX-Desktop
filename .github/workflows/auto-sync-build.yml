@@ -55,7 +55,7 @@ jobs:
       - name: Build portable package
         if: steps.merge.outputs.changed == 'true' || github.event_name == 'workflow_dispatch'
         shell: powershell
-        run: .\portable-package.ps1
+        run: .\installer-package.ps1
 
       - name: Zip portable package
         if: steps.merge.outputs.changed == 'true' || github.event_name == 'workflow_dispatch'
@@ -76,4 +76,4 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release delete preview-latest --yes --cleanup-tag
-          gh release create preview-latest YunX-Desktop-preview-portable.zip --title "云析电脑版改版（在线预览+连播）" --notes "自动合并原版更新后构建的免安装便携包，解压后双击 exe 运行。"
+          gh release create preview-latest YunX-Desktop-preview-portable.zip (Get-ChildItem release\YunX-Desktop-setup-*.exe).FullName --title "云析电脑版改版（在线预览+连播）" --notes "自动合并原版更新后构建的免安装便携包，解压后双击 exe 运行。"
