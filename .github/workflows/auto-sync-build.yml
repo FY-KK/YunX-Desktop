@@ -12,6 +12,8 @@ permissions:
 jobs:
   sync-and-build:
     runs-on: windows-2022
+    env:
+      YUNX_USE_MIRROR: "false"
     timeout-minutes: 45
     steps:
       - name: Merge upstream into fork
