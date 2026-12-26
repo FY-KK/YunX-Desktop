@@ -499,7 +499,8 @@ object FfplayManager {
         url: String,
         headers: Map<String, String>,
         title: String,
-        startMs: Long = 0L
+        startMs: Long = 0L,
+        rate: Double = 1.0
     ): List<String> {
         val cmd = mutableListOf(
             exe.absolutePath,
@@ -544,6 +545,20 @@ object FfplayManager {
         if (rest.isNotEmpty()) {
             cmd += "-headers"
             cmd += rest.entries.joinToString("\r\n") { "${it.key}: ${it.value}" }
+        }
+        // 倍速：ffplay 运行时改不了速度，只能靠滤镜 —— 视频 setpts 压缩时间戳、
+        // 音频 atempo 变速不变调（atempo 单级上限 2.0，超过要串联）。
+        // 切倍速与 seek 一样走「重启进程 + -ss」。
+        if (kotlin.math.abs(rate - 1.0) > 0.01) {
+            val r = String.format(Locale.US, "%.3f", rate)
+            cmd += "-vf"
+            cmd += "setpts=PTS/$r"
+            cmd += "-af"
+            cmd += if (rate <= 2.0) {
+                "atempo=$r"
+            } else {
+                "atempo=2.0,atempo=${String.format(Locale.US, "%.3f", rate / 2.0)}"
+            }
         }
         cmd += url
         return cmd
