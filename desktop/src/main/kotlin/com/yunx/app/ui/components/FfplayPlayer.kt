@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
@@ -17,6 +18,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.VolumeUp
@@ -81,7 +83,13 @@ internal fun FfplayPlayer(
     title: String,
     fullscreen: Boolean,
     onToggleFullscreen: () -> Unit,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    /** 连播列表位置文案（如「第 3 / 24 集」）；空 = 单集预览 */
+    playlistLabel: String = "",
+    onPrev: (() -> Unit)? = null,
+    onNext: (() -> Unit)? = null,
+    /** 自然播完（非手动关闭）时回调，连播靠它切下一集 */
+    onEnded: (() -> Unit)? = null
 ) {
     // 每次换片重新定位一次：用户在设置页刚下完 ffmpeg 就能立刻用上
     var exe by remember(media) { mutableStateOf(FfplayManager.locate()) }
@@ -107,7 +115,11 @@ internal fun FfplayPlayer(
             title = title,
             fullscreen = fullscreen,
             onToggleFullscreen = onToggleFullscreen,
-            onClose = onClose
+            onClose = onClose,
+            playlistLabel = playlistLabel,
+            onPrev = onPrev,
+            onNext = onNext,
+            onEnded = onEnded
         )
     }
 }
@@ -120,10 +132,14 @@ private fun FfplayStage(
     title: String,
     fullscreen: Boolean,
     onToggleFullscreen: () -> Unit,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    playlistLabel: String = "",
+    onPrev: (() -> Unit)? = null,
+    onNext: (() -> Unit)? = null,
+    onEnded: (() -> Unit)? = null
 ) {
     val controller = remember(exe, url) {
-        FfplayPreviewController(exe, url, FfplayManager.headersFor(media), title)
+        FfplayPreviewController(exe, url, FfplayManager.headersFor(media), title, onEnded)
     }
     DisposableEffect(controller) {
         controller.start()
@@ -197,7 +213,10 @@ private fun FfplayStage(
             title = title,
             fullscreen = fullscreen,
             onToggleFullscreen = onToggleFullscreen,
-            onClose = onClose
+            onClose = onClose,
+            playlistLabel = playlistLabel,
+            onPrev = onPrev,
+            onNext = onNext
         )
     }
 }
@@ -205,8 +224,8 @@ private fun FfplayStage(
 /**
  * ffplay 控制条。放在视频区之外（原生子窗口会盖住 Compose 控件）。
  *
- * 注意 ffplay 运行时**没有倍速控制**，所以这里不提供倍速按钮；
- * 暂停/静音靠向 ffplay 窗口转发 `p` / `m` 按键实现，seek 走「重启进程 + `-ss`」。
+ * ffplay 运行时没有倍速控制，倍速靠 setpts/atempo 滤镜 + 重启进程实现；
+ * 暂停/静音靠向 ffplay 窗口转发 `p` / `m` 按键实现，seek 同样走「重启进程 + `-ss`」。
  */
 @Composable
 private fun FfplayControls(
@@ -214,10 +233,14 @@ private fun FfplayControls(
     title: String,
     fullscreen: Boolean,
     onToggleFullscreen: () -> Unit,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    playlistLabel: String = "",
+    onPrev: (() -> Unit)? = null,
+    onNext: (() -> Unit)? = null
 ) {
     var dragging by remember { mutableStateOf(false) }
     var dragValue by remember { mutableStateOf(0f) }
+    var speedMenu by remember { mutableStateOf(false) }
 
     val durationMs = controller.durationMs
     val seekable = durationMs > 0
@@ -231,6 +254,11 @@ private fun FfplayControls(
             .padding(horizontal = 12.dp, vertical = 6.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
+            if (onPrev != null) {
+                TextButton(onClick = onPrev) {
+                    Text("上一集", color = Color.White, style = MaterialTheme.typography.labelMedium)
+                }
+            }
             IconButton(onClick = { controller.togglePlayPause() }) {
                 Icon(
                     imageVector = if (controller.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
@@ -261,7 +289,27 @@ private fun FfplayControls(
                 color = Color(0xFFDDDDDD),
                 style = MaterialTheme.typography.labelMedium
             )
+            if (onNext != null) {
+                TextButton(onClick = onNext) {
+                    Text("下一集", color = Color.White, style = MaterialTheme.typography.labelMedium)
+                }
+            }
             Spacer(Modifier.width(4.dp))
+            // 倍速：ffplay 运行时改不了，靠 setpts/atempo 滤镜 + 重启进程（见 FfplayManager.buildCommand）
+            TextButton(onClick = { speedMenu = !speedMenu }) {
+                Icon(
+                    imageVector = Icons.Rounded.Speed,
+                    contentDescription = "播放速度",
+                    tint = Color.White,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(2.dp))
+                Text(
+                    text = "${formatRate(controller.rate)}x",
+                    color = Color.White,
+                    style = MaterialTheme.typography.labelMedium
+                )
+            }
             IconButton(onClick = { controller.toggleMute() }) {
                 Icon(
                     imageVector = if (controller.muted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
@@ -280,9 +328,34 @@ private fun FfplayControls(
                 Icon(Icons.Rounded.Close, contentDescription = "关闭预览", tint = Color.White)
             }
         }
-        if (title.isNotBlank()) {
+        if (speedMenu) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text("倍速", color = Color(0xFF9E9E9E), style = MaterialTheme.typography.labelSmall)
+                FFPLAY_SPEEDS.forEach { speed ->
+                    val selected = kotlin.math.abs(controller.rate - speed) < 0.01
+                    TextButton(
+                        onClick = {
+                            controller.setRate(speed)
+                            speedMenu = false
+                        }
+                    ) {
+                        Text(
+                            text = "${formatRate(speed)}x",
+                            color = if (selected) MaterialTheme.colorScheme.primary else Color(0xFFDDDDDD),
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    }
+                }
+            }
+        }
+        val caption = listOf(playlistLabel, title).filter { it.isNotBlank() }.joinToString(" · ")
+        if (caption.isNotBlank()) {
             Text(
-                text = title,
+                text = caption,
                 color = Color(0xFF9E9E9E),
                 style = MaterialTheme.typography.labelSmall,
                 maxLines = 1,
@@ -291,6 +364,8 @@ private fun FfplayControls(
         }
     }
 }
+
+private val FFPLAY_SPEEDS = listOf(0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0)
 
 /** 本机没有 ffplay 时的引导页：一键下载 ffmpeg 精简版到应用私有目录（不动系统 PATH） */
 @Composable
@@ -401,7 +476,8 @@ private class FfplayPreviewController(
     private val exe: File,
     private val url: String,
     private val headers: Map<String, String>,
-    private val title: String
+    private val title: String,
+    private val onEnded: (() -> Unit)? = null
 ) {
     /** 是否成功嵌进应用窗口：null = 尚未确定，true = 已嵌入，false = 独立窗口 */
     var embedded by mutableStateOf<Boolean?>(null)
@@ -413,6 +489,8 @@ private class FfplayPreviewController(
     var playing by mutableStateOf(true)
         private set
     var muted by mutableStateOf(false)
+        private set
+    var rate by mutableStateOf(1.0)
         private set
     var error by mutableStateOf<String?>(null)
         private set
@@ -429,6 +507,9 @@ private class FfplayPreviewController(
     private var window: WinDef.HWND? = null
     private var bounds: IntArray? = null
     private var startMs = 0L
+
+    /** 状态行进度是否为「相对 -ss 起点」（首个状态行判定，见 readLog） */
+    private var positionRelative: Boolean? = null
     private var seenPlayback = false
     private var lastFailure: String? = null
     private var disposed = false
@@ -451,6 +532,15 @@ private class FfplayPreviewController(
         startAt(target)
     }
 
+    /** 切倍速：与 seek 同理重启进程，从当前进度以新滤镜起播 */
+    fun setRate(value: Double) {
+        if (disposed || kotlin.math.abs(rate - value) < 0.01) return
+        rate = value
+        window?.let { FfplayWindowFx.captureWindow(it) }
+            ?.let { frozenFrame = it.toComposeImageBitmap() }
+        startAt(positionMs)
+    }
+
     private fun startAt(ms: Long) {
         if (disposed) return
         stopProcess()
@@ -464,7 +554,8 @@ private class FfplayPreviewController(
         lastFailure = null
         statusText = "正在启动在线预览…"
 
-        val cmd = FfplayManager.buildCommand(exe, url, headers, title, startMs)
+        positionRelative = null
+        val cmd = FfplayManager.buildCommand(exe, url, headers, title, startMs, rate)
         val p = try {
             ProcessBuilder(cmd).start()
         } catch (t: Throwable) {
@@ -494,9 +585,15 @@ private class FfplayPreviewController(
                         durationMs = (h * 3600 + min * 60) * 1000 + (sec * 1000).toLong()
                     }
                     POSITION.find(line)?.let { m ->
-                        // -ss 之后状态行给的是「媒体绝对位置」，可直接当进度用
                         m.groupValues[1].toDoubleOrNull()?.let { seconds ->
-                            positionMs = (seconds * 1000).toLong()
+                            val reportedMs = (seconds * 1000).toLong()
+                            // 实测 -ss 后状态行进度从 0 起算（相对起点），个别流给绝对位置：
+                            // 首个状态行判定一次，之后统一换算成媒体绝对位置。
+                            // 倍速滤镜下状态行仍按媒体时间走（实测），无需再乘倍速。
+                            if (positionRelative == null) {
+                                positionRelative = startMs <= 1500L || reportedMs < startMs - 1500L
+                            }
+                            positionMs = if (positionRelative == true) startMs + reportedMs else reportedMs
                             if (!seenPlayback) {
                                 seenPlayback = true
                                 statusText = ""
@@ -615,8 +712,12 @@ private class FfplayPreviewController(
         if (disposed) return
         when {
             code == 0 -> {
+                val finished = seenPlayback &&
+                    (durationMs <= 0L || positionMs >= durationMs - 3000L)
                 if (durationMs > 0) positionMs = durationMs
                 statusText = "播放结束"
+                // 自然播完才连播下一集；手动关 ffplay 窗口时进度远未到结尾，不触发
+                if (finished) onEnded?.invoke()
             }
             error == null && !seenPlayback -> error = lastFailure ?: "FFplay 未能开始播放（退出码 $code）"
         }

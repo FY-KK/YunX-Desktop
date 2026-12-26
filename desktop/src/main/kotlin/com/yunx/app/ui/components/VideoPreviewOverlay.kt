@@ -94,7 +94,16 @@ import java.util.Locale
  * （同一文件用 `file:` 打开始终正常），而 `file:` 这条路径始终可用。
  */
 @Composable
-fun VideoPreviewOverlay(media: VideoMedia?, onDismiss: () -> Unit) {
+fun VideoPreviewOverlay(
+    media: VideoMedia?,
+    onDismiss: () -> Unit,
+    /** 连播列表位置文案（如「第 3 / 24 集」）；空 = 单集预览 */
+    playlistLabel: String = "",
+    onPrev: (() -> Unit)? = null,
+    onNext: (() -> Unit)? = null,
+    /** 自然播完时回调（连播切下一集）；手动关闭不触发 */
+    onEnded: (() -> Unit)? = null
+) {
     val link = media
     // 关闭时保留最后一次内容跑淡出，避免硬切
     var lastMedia by remember { mutableStateOf<VideoMedia?>(null) }
@@ -105,7 +114,7 @@ fun VideoPreviewOverlay(media: VideoMedia?, onDismiss: () -> Unit) {
 
     var source by remember(shown) { mutableStateOf<PreviewSource?>(null) }
     var error by remember(shown) { mutableStateOf<String?>(null) }
-    var fullscreen by remember(shown) { mutableStateOf(false) }
+    var fullscreen by remember { mutableStateOf(false) } // 切集不重置：全屏连播时保持全屏（关闭预览时由 LaunchedEffect 还原）
 
     // 预览引擎：ffplay（真·在线预览，直链边下边播）优先，JavaFX 作兜底。
     // ★ 必须在下面的 LaunchedEffect 之前定好并把它条件化：ffplay 模式不该再去建本地落盘会话
@@ -191,7 +200,11 @@ fun VideoPreviewOverlay(media: VideoMedia?, onDismiss: () -> Unit) {
                     title = shown.fileName.ifBlank { shown.quality },
                     fullscreen = fullscreen,
                     onToggleFullscreen = { fullscreen = !fullscreen },
-                    onClose = onDismiss
+                    onClose = onDismiss,
+                    playlistLabel = playlistLabel,
+                    onPrev = onPrev,
+                    onNext = onNext,
+                    onEnded = onEnded
                 )
 
                 error != null -> Text(
@@ -213,7 +226,11 @@ fun VideoPreviewOverlay(media: VideoMedia?, onDismiss: () -> Unit) {
                     title = shown.fileName.ifBlank { shown.quality },
                     fullscreen = fullscreen,
                     onToggleFullscreen = { fullscreen = !fullscreen },
-                    onClose = onDismiss
+                    onClose = onDismiss,
+                    playlistLabel = playlistLabel,
+                    onPrev = onPrev,
+                    onNext = onNext,
+                    onEnded = onEnded
                 )
             }
 
@@ -237,10 +254,14 @@ private fun VideoPlayer(
     title: String,
     fullscreen: Boolean,
     onToggleFullscreen: () -> Unit,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    playlistLabel: String = "",
+    onPrev: (() -> Unit)? = null,
+    onNext: (() -> Unit)? = null,
+    onEnded: (() -> Unit)? = null
 ) {
     val panel = remember { JFXPanel() }
-    val controller = remember(uri) { FxVideoController(panel) }
+    val controller = remember(uri) { FxVideoController(panel, onEnded) }
 
     DisposableEffect(uri) {
         controller.open(uri)
@@ -268,7 +289,10 @@ private fun VideoPlayer(
             title = title,
             fullscreen = fullscreen,
             onToggleFullscreen = onToggleFullscreen,
-            onClose = onClose
+            onClose = onClose,
+            playlistLabel = playlistLabel,
+            onPrev = onPrev,
+            onNext = onNext
         )
     }
 }
@@ -279,7 +303,10 @@ private fun PlayerControls(
     title: String,
     fullscreen: Boolean,
     onToggleFullscreen: () -> Unit,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    playlistLabel: String = "",
+    onPrev: (() -> Unit)? = null,
+    onNext: (() -> Unit)? = null
 ) {
     var dragging by remember { mutableStateOf(false) }
     var dragValue by remember { mutableStateOf(0f) }
@@ -297,6 +324,11 @@ private fun PlayerControls(
             .padding(horizontal = 12.dp, vertical = 6.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
+            if (onPrev != null) {
+                TextButton(onClick = onPrev) {
+                    Text("上一集", color = Color.White, style = MaterialTheme.typography.labelMedium)
+                }
+            }
             IconButton(onClick = { controller.togglePlay() }) {
                 Icon(
                     imageVector = if (controller.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
@@ -327,6 +359,11 @@ private fun PlayerControls(
                 color = Color(0xFFDDDDDD),
                 style = MaterialTheme.typography.labelMedium
             )
+            if (onNext != null) {
+                TextButton(onClick = onNext) {
+                    Text("下一集", color = Color.White, style = MaterialTheme.typography.labelMedium)
+                }
+            }
             Spacer(Modifier.width(4.dp))
             IconButton(onClick = { controller.toggleMute() }) {
                 Icon(
@@ -394,9 +431,10 @@ private fun PlayerControls(
                 }
             }
         }
-        if (title.isNotBlank()) {
+        val caption = listOf(playlistLabel, title).filter { it.isNotBlank() }.joinToString(" · ")
+        if (caption.isNotBlank()) {
             Text(
-                text = title,
+                text = caption,
                 color = Color(0xFF9E9E9E),
                 style = MaterialTheme.typography.labelSmall,
                 maxLines = 1,
@@ -412,7 +450,10 @@ private fun PlayerControls(
  * 把 JavaFX 播放器的属性桥接成 Compose 状态：监听器都在 FX 线程触发，
  * 直接写 snapshot state（Compose 快照写入跨线程安全），避免轮询。
  */
-private class FxVideoController(private val panel: JFXPanel) {
+private class FxVideoController(
+    private val panel: JFXPanel,
+    private val onEnded: (() -> Unit)? = null
+) {
     var playing by mutableStateOf(false)
     var positionMs by mutableStateOf(0L)
     var durationMs by mutableStateOf(0L)
@@ -475,6 +516,9 @@ private class FxVideoController(private val panel: JFXPanel) {
                 fxPlayer.setOnReady {
                     durationMs = toMillis(loaded.duration)
                     fxPlayer.play()
+                }
+                fxPlayer.setOnEndOfMedia {
+                    if (!disposed) onEnded?.invoke()
                 }
                 fxPlayer.currentTimeProperty().addListener { _, _, time ->
                     val ms = toMillis(time)
@@ -820,7 +864,7 @@ private const val SEEK_TOLERANCE_MS = 300L
 /** seek 落地兜底超时（毫秒）：到点仍未逼近目标也照样收尾 */
 private const val SEEK_TIMEOUT_MS = 1500L
 
-private val SPEEDS = listOf(0.5, 0.75, 1.0, 1.25, 1.5, 2.0)
+private val SPEEDS = listOf(0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0)
 
 private fun toMillis(duration: javafx.util.Duration?): Long {
     if (duration == null) return 0L
@@ -829,7 +873,7 @@ private fun toMillis(duration: javafx.util.Duration?): Long {
 }
 
 /** 倍速文案：1.0 → "1"，1.25 → "1.25" */
-private fun formatRate(rate: Double): String =
+internal fun formatRate(rate: Double): String =
     if (rate == rate.toLong().toDouble()) rate.toLong().toString() else rate.toString()
 
 internal fun formatTime(ms: Long): String {
