@@ -339,7 +339,7 @@ private fun FfplayControls(
                     val selected = kotlin.math.abs(controller.rate - speed) < 0.01
                     TextButton(
                         onClick = {
-                            controller.setRate(speed)
+                            controller.applyRate(speed)
                             speedMenu = false
                         }
                     ) {
@@ -533,7 +533,7 @@ private class FfplayPreviewController(
     }
 
     /** 切倍速：与 seek 同理重启进程，从当前进度以新滤镜起播 */
-    fun setRate(value: Double) {
+    fun applyRate(value: Double) {
         if (disposed || kotlin.math.abs(rate - value) < 0.01) return
         rate = value
         window?.let { FfplayWindowFx.captureWindow(it) }
