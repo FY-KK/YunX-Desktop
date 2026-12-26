@@ -248,7 +248,42 @@ private fun FfplayStage(
                 }
             }
         }
-        AnimatedVisibility(visible = showControls, enter = fadeIn(), exit = fadeOut()) {
+        // 腾讯视频式全屏：控制条浮在画面底部（独立置顶透明窗口，盖在 ffplay 原生窗口之上），
+        // 动鼠标出现、静止隐藏；窗口内控制条只在非全屏时显示。
+        if (fullscreen) {
+            val overlay = remember { javax.swing.JWindow() }
+            DisposableEffect(Unit) {
+                val panel = androidx.compose.ui.awt.ComposePanel()
+                panel.setContent {
+                    MaterialTheme {
+                        FfplayControls(
+                            controller = controller,
+                            title = title,
+                            fullscreen = true,
+                            onToggleFullscreen = onToggleFullscreen,
+                            onClose = onClose,
+                            playlistLabel = playlistLabel,
+                            onPrev = onPrev,
+                            onNext = onNext
+                        )
+                    }
+                }
+                overlay.contentPane.add(panel)
+                overlay.isAlwaysOnTop = true
+                overlay.background = java.awt.Color(0, 0, 0, 0)
+                val screen = java.awt.Toolkit.getDefaultToolkit().screenSize
+                overlay.setBounds(0, screen.height - 110, screen.width, 110)
+                overlay.isVisible = true
+                onDispose {
+                    overlay.isVisible = false
+                    overlay.dispose()
+                }
+            }
+            LaunchedEffect(showControls) {
+                overlay.isVisible = showControls
+            }
+        }
+        AnimatedVisibility(visible = showControls && !fullscreen, enter = fadeIn(), exit = fadeOut()) {
             FfplayControls(
                 controller = controller,
                 title = title,
