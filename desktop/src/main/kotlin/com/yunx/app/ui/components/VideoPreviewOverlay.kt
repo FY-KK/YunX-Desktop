@@ -722,10 +722,21 @@ internal object PreviewFullscreen {
             previousPlacement = state?.placement ?: WindowPlacement.Floating
             previousBounds =
                 if (previousPlacement == WindowPlacement.Maximized) null else win?.bounds
-            // 不用系统级全屏（WindowPlacement.Fullscreen）：Windows 上进出后
+            // 真全屏但不用系统级全屏（WindowPlacement.Fullscreen）：Windows 上进出后
             // Compose 渲染表面不重建，界面按全屏比例残留、窗口矩形错乱（实测画面只剩一半）。
-            // 改用最大化铺满工作区，进出只是普通窗口尺寸变化，渲染表面正常跟随。
-            state?.placement = WindowPlacement.Maximized
+            // 改为把窗口矩形撑到整块屏幕（含任务栏区域）+ 置顶，进出只是普通尺寸变化。
+            state?.placement = WindowPlacement.Floating
+            if (win != null) {
+                val screen = win.graphicsConfiguration?.bounds
+                SwingUtilities.invokeLater {
+                    runCatching {
+                        if (screen != null) win.bounds = screen
+                        win.isAlwaysOnTop = true
+                        win.validate()
+                        win.repaint()
+                    }
+                }
+            }
         } else {
             if (!active) return
             active = false
@@ -733,6 +744,7 @@ internal object PreviewFullscreen {
             val bounds = previousBounds
             previousPlacement = WindowPlacement.Floating
             previousBounds = null
+            runCatching { win?.isAlwaysOnTop = false }
             if (wasMaximized) {
                 state?.placement = WindowPlacement.Maximized
             } else {
