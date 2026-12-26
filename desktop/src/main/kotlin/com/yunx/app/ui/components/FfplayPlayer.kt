@@ -155,9 +155,8 @@ private fun FfplayStage(
             firstFullscreen = false
             return@LaunchedEffect
         }
-        kotlinx.coroutines.delay(1000)
-        controller.seekTo(controller.positionMs)
-        kotlinx.coroutines.delay(1800)
+        // 不再重启进程（重启要重新取流，会加载+卡顿）；只等窗口尺寸稳定后重新嵌入
+        kotlinx.coroutines.delay(600)
         controller.reembed()
     }
 
@@ -740,10 +739,17 @@ private class FfplayPreviewController(
             code == 0 -> {
                 val finished = seenPlayback &&
                     (durationMs <= 0L || positionMs >= durationMs - 3000L)
-                if (durationMs > 0) positionMs = durationMs
-                statusText = "播放结束"
-                // 自然播完才连播下一集；手动关 ffplay 窗口时进度远未到结尾，不触发
-                if (finished) onEnded?.invoke()
+                if (finished) {
+                    if (durationMs > 0) positionMs = durationMs
+                    statusText = "播放结束"
+                    // 自然播完才连播下一集
+                    onEnded?.invoke()
+                } else {
+                    // 没播完就退出（多半是按 Esc 把 ffplay 关了）：从当前进度自动恢复，
+                    // 不误报「播放结束」。关预览走 dispose，不会走到这里。
+                    statusText = "正在恢复播放…"
+                    startAt(positionMs)
+                }
             }
             error == null && !seenPlayback -> error = lastFailure ?: "FFplay 未能开始播放（退出码 $code）"
         }
