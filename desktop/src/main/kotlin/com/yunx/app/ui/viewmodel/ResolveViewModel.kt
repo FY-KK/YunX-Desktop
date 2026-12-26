@@ -44,6 +44,8 @@ import com.yunx.app.data.update.UpdateChecker
 import com.yunx.app.data.network.model.DownloadLink
 import com.yunx.app.data.network.model.ShareFile
 import com.yunx.app.data.network.model.ShareSession
+import com.yunx.app.data.network.video.VideoMedia
+import com.yunx.app.data.network.video.VideoMediaKind
 import com.yunx.app.data.prefs.SettingsRepository
 import com.yunx.app.data.repository.BaiduAccountRepository
 import com.yunx.app.data.repository.BaiduResolveRepository
@@ -169,6 +171,27 @@ class ResolveViewModel(
     /** 获取下载直链中（UI 显示加载弹窗） */
     var isFetchingDownloadLink by mutableStateOf(false)
         private set
+
+    // ---- 在线预览（网盘分享视频边下边播 + 本文件夹连播） ----
+
+    /** 当前预览的媒体（直链 + 请求头）；null 表示没在预览 */
+    var previewMedia by mutableStateOf<VideoMedia?>(null)
+        private set
+
+    /** 连播列表：当前文件夹的视频文件（按文件名自然序）；单集预览时也含同目录视频，可上下集 */
+    var previewPlaylist by mutableStateOf<List<ShareFile>>(emptyList())
+        private set
+
+    /** 当前播到连播列表的第几项（0 起） */
+    var previewIndex by mutableStateOf(0)
+        private set
+
+    /** 取预览直链中（切集/起播时 UI 显示加载） */
+    var isFetchingPreview by mutableStateOf(false)
+        private set
+
+    /** 预览取链若走了转存，临时目录等预览关闭/切集时清理 */
+    private var previewCleanup: Pair<String, String>? = null
 
     /** 待转存文件（转存弹窗）；null 表示未在转存流程 */
     var saveTarget by mutableStateOf<ShareFile?>(null)
@@ -977,7 +1000,6 @@ class ResolveViewModel(
 
     /** 当前浏览的 GitHub 仓库（仓库根目录/代码/Releases 时非空） */
     private var currentGitHubRepo: GitHubRepo? = null
-    private val githubTreePaths = mutableMapOf<String, String>()
 
     /** 当前浏览的 GitHub 账号/组织（账号仓库列表时非空） */
     private var currentGitHubOwner: String? = null
@@ -1116,7 +1138,6 @@ class ResolveViewModel(
                         return@launch
                     }
                     session = ShareSession(shareId = "github:${repo.fullName}", stoken = "", title = repo.fullName)
-                    githubTreePaths.clear()
                     currentGitHubRepo = repo
                     currentDirFid = "github:root"
                     runCatching { recordLinkHistory(repo.fullName) }
@@ -1164,7 +1185,6 @@ class ResolveViewModel(
                 return@launch
             }
             session = ShareSession(shareId = "github:${repo.fullName}", stoken = "", title = repo.fullName)
-            githubTreePaths.clear()
             currentGitHubRepo = repo
             currentDirFid = "github:root"
             loadGitHubRoot()
@@ -1205,15 +1225,11 @@ class ResolveViewModel(
     /** 代码目录：tree（不 recursive）映射为文件夹/文件；根代码目录首项加源码 ZIP */
     private suspend fun loadGitHubCodeDir(sha: String) {
         val repo = currentGitHubRepo ?: return
-        val parentPath = githubTreePaths[sha].orEmpty()
-        val entries = githubApi?.getTree(repo.owner, repo.name, sha)?.map { entry ->
-            entry.copy(path = if (parentPath.isEmpty()) entry.path else "$parentPath/${entry.path}")
-        }
+        val entries = githubApi?.getTree(repo.owner, repo.name, sha)
         if (entries == null) {
             uiState = ResolveUiState.Error("加载目录失败")
             return
         }
-        entries.filter { it.type == "tree" }.forEach { githubTreePaths[it.sha] = it.path }
         // 目录令牌：每次加载自增；异步时间请求回来时比对，防止切换目录后旧结果串层
         val dirToken = ++githubDirToken
         val files = mutableListOf<ShareFile>()
@@ -1361,7 +1377,7 @@ class ResolveViewModel(
         githubBadges = emptyMap()
         val files = rel.assets.map { a ->
             ShareFile(
-                fid = "github:asset:${if (currentGitHubRepo?.isPrivate == true) a.apiUrl ?: a.downloadUrl else a.downloadUrl}",
+                fid = "github:asset:${a.downloadUrl}",
                 fname = a.name,
                 fsize = a.size,
                 isdir = false,
@@ -1407,7 +1423,6 @@ class ResolveViewModel(
         for (r in currentGitHubRepos) {
             val fid = "github:repo:${r.fullName}"
             val parts = buildList {
-                if (r.isPrivate) add("私有")
                 if (r.fork) add("Fork")
                 r.language?.let { add(it) }
             }
@@ -1417,7 +1432,7 @@ class ResolveViewModel(
         val files = currentGitHubRepos.map { r ->
             ShareFile(
                 fid = "github:repo:${r.fullName}",
-                fname = if (r.owner.equals(owner, ignoreCase = true)) r.name else r.fullName,
+                fname = r.name,
                 fsize = -1,
                 isdir = true,
                 pdirFid = "",
@@ -1465,7 +1480,6 @@ class ResolveViewModel(
                     uiState = ResolveUiState.Error("无法打开仓库：$fullName")
                     return
                 }
-                githubTreePaths.clear()
                 currentGitHubRepo = repo
                 githubReadme = null
                 loadGitHubRoot()
@@ -1477,14 +1491,7 @@ class ResolveViewModel(
     /** 根据 GitHub fid 计算下载直链（raw / codeload / asset url / 直链）；无法识别返回 null */
     private fun githubUrlForFid(fid: String): String? {
         val repo = currentGitHubRepo ?: return null
-        val branch = encodePath(repo.defaultBranch)
-        if (repo.isPrivate) return when {
-            fid == "github:zip" -> "https://api.github.com/repos/${repo.fullName}/zipball/$branch"
-            fid.startsWith("github:file:") ->
-                "https://api.github.com/repos/${repo.fullName}/contents/${encodePath(fid.removePrefix("github:file:"))}?ref=$branch"
-            fid.startsWith("github:asset:") -> fid.removePrefix("github:asset:")
-            else -> null
-        }
+        val branch = repo.defaultBranch
         return when {
             fid == "github:zip" ->
                 "https://codeload.github.com/${repo.owner}/${repo.name}/zip/refs/heads/$branch"
@@ -1503,7 +1510,7 @@ class ResolveViewModel(
      * 文件名含 `#`/`?`/空格/中文等字符时，未编码会导致 URL 在 `#`/`?` 处截断。
      */
     private fun encodePath(path: String): String =
-        path.split('/').joinToString("/") { java.net.URLEncoder.encode(it, "UTF-8").replace("+", "%20") }
+        path.split('/').joinToString("/") { java.net.URLEncoder.encode(it, "UTF-8") }
 
     /**
      * GitHub 批量下载：选中的叶子文件直接入队；代码文件夹（github:code:*）递归 getTree 收集 blob；
@@ -1537,7 +1544,7 @@ class ResolveViewModel(
                         file.fid.startsWith("github:release:") -> {
                             val tag = file.fid.removePrefix("github:release:")
                             currentGitHubReleases.firstOrNull { it.tagName == tag }?.assets?.forEach { a ->
-                                tasks.add(Triple(if (currentGitHubRepo?.isPrivate == true) a.apiUrl ?: a.downloadUrl else a.downloadUrl, a.name, a.size))
+                                tasks.add(Triple(a.downloadUrl, a.name, a.size))
                             }
                         }
                         // 其余文件夹（repo 根/账号列表/加载更多）：跳过
@@ -1558,7 +1565,7 @@ class ResolveViewModel(
                     batchProgress = "${index + 1}/${tasks.size}"
                     runCatching {
                         downloadManager.enqueue(
-                            url = if (t.first.startsWith("https://api.github.com/")) t.first else UpdateChecker.mirrorUrl(t.first, prefix),
+                            url = UpdateChecker.mirrorUrl(t.first, prefix),
                             fileName = t.second,
                             size = t.third,
                             platform = DownloadPlatform.GITHUB,
@@ -1590,21 +1597,20 @@ class ResolveViewModel(
         sha: String,
         prefix: String,
         result: MutableList<Triple<String, String, Long>>,
-        depth: Int,
-        repositoryPath: String = githubTreePaths[sha].orEmpty()
+        depth: Int
     ) {
         if (depth > 12) return
         if (batchCancelRequested) return
         val repo = currentGitHubRepo ?: return
         val entries = githubApi?.getTree(repo.owner, repo.name, sha) ?: return
+        val branch = repo.defaultBranch
         for (e in entries) {
             if (batchCancelRequested) return
             val displayName = e.path.substringAfterLast('/')
-            val path = if (repositoryPath.isBlank()) e.path else "$repositoryPath/${e.path}"
             if (e.type == "tree") {
-                collectGitHubBlobs(e.sha, if (prefix.isBlank()) displayName else "$prefix/$displayName", result, depth + 1, path)
+                collectGitHubBlobs(e.sha, if (prefix.isBlank()) displayName else "$prefix/$displayName", result, depth + 1)
             } else {
-                val url = githubUrlForFid("github:file:$path") ?: continue
+                val url = "https://raw.githubusercontent.com/${repo.owner}/${repo.name}/$branch/${encodePath(e.path)}"
                 result.add(Triple(url, if (prefix.isBlank()) displayName else "$prefix/$displayName", e.size ?: -1))
             }
         }
@@ -1612,8 +1618,6 @@ class ResolveViewModel(
 
     /** 进入文件夹 */
     fun openFolder(file: ShareFile) {
-        // 防目录自循环（#115）：极端情况下列表会返回当前目录自身，点进去只是原样重载同一层
-        if (file.fid == currentDirFid) return
         // GitHub 分支：fid 前缀分发，无需网盘凭证
         if (currentPlatform == SharePlatform.GITHUB) {
             // 「加载更多」虚拟项：原地追加分页，不入目录栈
@@ -1858,6 +1862,152 @@ class ResolveViewModel(
         }
     }
 
+
+    /** 文件名是否为可预览的视频（按扩展名判断，与 UC 仓库的口径一致） */
+    fun isPreviewableVideo(file: ShareFile): Boolean =
+        !file.isdir && file.fname.substringAfterLast('.', "").lowercase() in PREVIEW_VIDEO_EXTS
+
+    /**
+     * 在线预览分享里的视频：取直链（免转存优先，与下载同一链路）喂给现有预览播放器，
+     * 不落盘、不转存到用户网盘。连播列表 = [siblings] 里的视频按文件名自然序排列，
+     * 从 [file] 开始播，播完自动下一集（见 [previewNext] / 播放器的 onEnded）。
+     */
+    fun previewFile(file: ShareFile, siblings: List<ShareFile>) {
+        val videos = siblings.filter { isPreviewableVideo(it) }
+            .sortedWith(compareBy(NaturalNameComparator) { it.fname })
+        previewPlaylist = if (videos.any { it.fid == file.fid }) videos else listOf(file)
+        previewIndex = previewPlaylist.indexOfFirst { it.fid == file.fid }.coerceAtLeast(0)
+        fetchPreviewAt(previewIndex)
+    }
+
+    /** 连播整个文件夹：从第一个视频开始 */
+    fun previewFolder(siblings: List<ShareFile>) {
+        val first = siblings.filter { isPreviewableVideo(it) }
+            .sortedWith(compareBy(NaturalNameComparator) { it.fname })
+            .firstOrNull()
+        if (first == null) {
+            downloadError = "此文件夹没有可预览的视频"
+            return
+        }
+        previewFile(first, siblings)
+    }
+
+    fun previewNext() {
+        if (previewIndex + 1 < previewPlaylist.size) fetchPreviewAt(previewIndex + 1)
+    }
+
+    fun previewPrev() {
+        if (previewIndex > 0) fetchPreviewAt(previewIndex - 1)
+    }
+
+    /** 自然播完：有下一集就连播，没有就停在最后一帧（不自动关预览） */
+    fun onPreviewEnded() {
+        if (previewIndex + 1 < previewPlaylist.size) fetchPreviewAt(previewIndex + 1)
+    }
+
+    fun dismissPreview() {
+        previewMedia = null
+        previewPlaylist = emptyList()
+        previewIndex = 0
+        cleanupPreviewTemp()
+    }
+
+    private fun cleanupPreviewTemp() {
+        val pending = previewCleanup ?: return
+        previewCleanup = null
+        viewModelScope.launch {
+            runCatching { currentRepo().cleanupTempDir(pending.first, pending.second) }
+        }
+    }
+
+    private fun fetchPreviewAt(index: Int) {
+        val file = previewPlaylist.getOrNull(index) ?: return
+        previewIndex = index
+        viewModelScope.launch {
+            isFetchingPreview = true
+            try {
+                val stale = previewCleanup
+                val media = resolvePreviewMedia(file)
+                if (media != null) {
+                    // 切集成功才清理上一集的临时转存（新直链可能正靠它，顺序不能反）
+                    previewMedia = media
+                    if (stale != null && stale != previewCleanup) {
+                        runCatching { currentRepo().cleanupTempDir(stale.first, stale.second) }
+                    }
+                }
+            } finally {
+                isFetchingPreview = false
+            }
+        }
+    }
+
+    /** 取一条可预览的媒体：与 [fetchDownloadLink] 同一取链链路，只是产物喂播放器而不是下载器 */
+    private suspend fun resolvePreviewMedia(file: ShareFile): VideoMedia? {
+        if (currentPlatform == SharePlatform.GITHUB) {
+            val url = githubUrlForFid(file.fid)
+            if (url == null) {
+                downloadError = "无法获取预览链接"
+                return null
+            }
+            previewCleanup = null
+            return VideoMedia(
+                url = url,
+                kind = VideoMediaKind.VIDEO,
+                fileName = file.fname,
+                size = file.fsize
+            )
+        }
+        val s = session
+        if (s == null) {
+            downloadError = "请先解析分享"
+            return null
+        }
+        val credential = currentCredential()
+        val link: DownloadLink
+        val effectiveCredential: String
+        if (credential.isNullOrBlank()) {
+            if (!supportsGuestDownload()) {
+                downloadError = "在线预览需要先登录${platformName()}（未登录仅能浏览文件列表）"
+                return null
+            }
+            val guest = currentRepo().getGuestShareDownloadLink(s, file)
+            link = guest.getOrElse {
+                downloadError = it.message ?: "获取预览链接失败"
+                return null
+            }
+            effectiveCredential = link.guestCookie
+        } else {
+            val fresh = when (currentPlatform) {
+                SharePlatform.QUARK -> accountRepository.getFreshCookie() ?: credential
+                SharePlatform.UC -> ucAccountRepository.getFreshCookie() ?: credential
+                else -> credential
+            }
+            link = resolveShareLink(currentRepo(), s, file, fresh).getOrElse {
+                downloadError = it.message ?: "获取预览链接失败"
+                return null
+            }
+            effectiveCredential = when (currentPlatform) {
+                SharePlatform.QUARK -> accountRepository.refreshIfPrimary(fresh)
+                SharePlatform.UC -> ucAccountRepository.refreshIfPrimary(fresh)
+                else -> fresh
+            }
+        }
+        previewCleanup = link.cleanupDirFid?.let { it to (credential ?: "") }
+        val url = if (currentPlatform == SharePlatform.QUARK) {
+            QuarkCdn.fastest(link.downloadUrl, effectiveCredential)
+        } else {
+            link.downloadUrl
+        }
+        return VideoMedia(
+            url = url,
+            kind = VideoMediaKind.VIDEO,
+            fileName = file.fname,
+            size = file.fsize,
+            isHls = link.isHls,
+            headers = downloadHeaders(link, credential ?: "", effectiveCredential)
+        )
+    }
+
     fun dismissDownloadDialog() {
         val link = downloadLink
         downloadLink = null
@@ -1876,21 +2026,14 @@ class ResolveViewModel(
     }
 
     /**
-     * 将直链加入下载队列（携带对应平台凭证与 UA；夸克直链做 CDN 节点优选）。
-     * 不触发切页 —— 与 startDownload 的区别：批量下载全部入队后才统一切到下载页。
+     * 直链请求头（下载与在线预览共用）：各平台 CDN 的 Cookie/UA/Referer 校验都在这里。
+     * [effectiveCredential] 为刷新后的登录 Cookie（游客直链时传 guestCookie 本身）。
      */
-    private suspend fun enqueueDownload(
+    private fun downloadHeaders(
         link: DownloadLink,
         credential: String,
-        fileName: String = link.filename,
-        /**
-         * 单文件多源分片（实验性 C2）的备选直链（其他账号的直链 + 该账号凭证）；空 = 单源。
-         * 由 [fetchAltLinks] 预取，来自取链弹窗那一次交互，见 [pendingAltLinks]。
-         */
-        altLinks: List<Pair<DownloadLink, String>> = emptyList(),
-        /** 任务级保存目录（空串 = 跟随全局设置） */
-        saveDir: String = ""
-    ) {
+        effectiveCredential: String
+    ): Map<String, String> {
         val isUC = currentPlatform == SharePlatform.UC
         val isXunlei = currentPlatform == SharePlatform.XUNLEI
         val isBaidu = currentPlatform == SharePlatform.BAIDU
@@ -1900,43 +2043,14 @@ class ResolveViewModel(
         val isGuangYa = currentPlatform == SharePlatform.GUANGYA
         val isILanzou = currentPlatform == SharePlatform.ILANZOU
         val isLanzou = currentPlatform == SharePlatform.LANZOU
-        val isQuark = currentPlatform == SharePlatform.QUARK
-        // 下载来源平台：按平台应用下载线程数设置
-        val platform = when {
-            isXunlei -> DownloadPlatform.XUNLEI
-            isUC -> DownloadPlatform.UC
-            isBaidu -> DownloadPlatform.BAIDU
-            isC139 -> DownloadPlatform.C139
-            isPan123 -> DownloadPlatform.PAN123
-            isPan115 -> DownloadPlatform.PAN115
-            isGuangYa -> DownloadPlatform.GUANGYA
-            isILanzou -> DownloadPlatform.ILANZOU
-            isLanzou -> DownloadPlatform.LANZOU
-            else -> DownloadPlatform.QUARK
-        }
-        // 【关键修复】夸克/UC 共用 __puus：取链与下载必须用同一份已刷新 Cookie（AlistGo/alist#830 类缺陷）
-        // refreshIfPrimary 只在「传进来的就是主账号那一份」时才刷新，所以主账号路径与原来的
-        // getFreshCookie 完全一致；多账号下载轮换到非主账号时保留它自己的 Cookie ——
-        // 换成主账号的会让直链与身份配成两个账号，CDN 直接 412/403。
-        // 游客直链（夸克/UC 小文件）：只有服务端随取链响应下发的游客态 __pugs，没有登录 Cookie。
-        // 夸克缺它 CDN 直接 412；UC 缺它 CDN 403（RequestDeniedByCallback: require login）
         val guestCookie = link.guestCookie
         val isGuestLink = guestCookie.isNotBlank()
-        val effectiveCredential = if (isGuestLink) {
-            guestCookie
-        } else {
-            when (currentPlatform) {
-                SharePlatform.QUARK -> accountRepository.refreshIfPrimary(credential)
-                SharePlatform.UC -> ucAccountRepository.refreshIfPrimary(credential)
-                else -> credential
-            }
-        }
         // 迅雷直链 URL 自带签名，无需 Cookie；夸克/UC/百度需 Cookie + UA；139 直链为 CDN 签名地址；123 直链需 Referer
-        val headers = when {
+        return when {
             isXunlei -> mapOf("User-Agent" to XunleiConstants.APP_UA) // 迅雷直链必须用官方 app UA，浏览器 UA 会触发 CDN 降级（200整文件）
             isBaidu -> mapOf(
                 "Cookie" to credential,
-                "User-Agent" to BaiduConstants.UA_P2SP
+                "User-Agent" to BaiduConstants.UA_NETDISK
             )
             isC139 -> mapOf("User-Agent" to C139Constants.PC_UA)
             // 115：CDN 同时校验登录 Cookie 与取链响应下发的 900 秒 CDN Cookie，
@@ -1999,6 +2113,65 @@ class ResolveViewModel(
                 "Referer" to QuarkConstants.DOWNLOAD_REFERER
             )
         }
+    }
+
+    /**
+     * 将直链加入下载队列（携带对应平台凭证与 UA；夸克直链做 CDN 节点优选）。
+     * 不触发切页 —— 与 startDownload 的区别：批量下载全部入队后才统一切到下载页。
+     */
+    private suspend fun enqueueDownload(
+        link: DownloadLink,
+        credential: String,
+        fileName: String = link.filename,
+        /**
+         * 单文件多源分片（实验性 C2）的备选直链（其他账号的直链 + 该账号凭证）；空 = 单源。
+         * 由 [fetchAltLinks] 预取，来自取链弹窗那一次交互，见 [pendingAltLinks]。
+         */
+        altLinks: List<Pair<DownloadLink, String>> = emptyList(),
+        /** 任务级保存目录（空串 = 跟随全局设置） */
+        saveDir: String = ""
+    ) {
+        val isUC = currentPlatform == SharePlatform.UC
+        val isXunlei = currentPlatform == SharePlatform.XUNLEI
+        val isBaidu = currentPlatform == SharePlatform.BAIDU
+        val isC139 = currentPlatform == SharePlatform.C139
+        val isPan123 = currentPlatform == SharePlatform.PAN123
+        val isPan115 = currentPlatform == SharePlatform.PAN115
+        val isGuangYa = currentPlatform == SharePlatform.GUANGYA
+        val isILanzou = currentPlatform == SharePlatform.ILANZOU
+        val isLanzou = currentPlatform == SharePlatform.LANZOU
+        val isQuark = currentPlatform == SharePlatform.QUARK
+        // 下载来源平台：按平台应用下载线程数设置
+        val platform = when {
+            isXunlei -> DownloadPlatform.XUNLEI
+            isUC -> DownloadPlatform.UC
+            isBaidu -> DownloadPlatform.BAIDU
+            isC139 -> DownloadPlatform.C139
+            isPan123 -> DownloadPlatform.PAN123
+            isPan115 -> DownloadPlatform.PAN115
+            isGuangYa -> DownloadPlatform.GUANGYA
+            isILanzou -> DownloadPlatform.ILANZOU
+            isLanzou -> DownloadPlatform.LANZOU
+            else -> DownloadPlatform.QUARK
+        }
+        // 【关键修复】夸克/UC 共用 __puus：取链与下载必须用同一份已刷新 Cookie（AlistGo/alist#830 类缺陷）
+        // refreshIfPrimary 只在「传进来的就是主账号那一份」时才刷新，所以主账号路径与原来的
+        // getFreshCookie 完全一致；多账号下载轮换到非主账号时保留它自己的 Cookie ——
+        // 换成主账号的会让直链与身份配成两个账号，CDN 直接 412/403。
+        // 游客直链（夸克/UC 小文件）：只有服务端随取链响应下发的游客态 __pugs，没有登录 Cookie。
+        // 夸克缺它 CDN 直接 412；UC 缺它 CDN 403（RequestDeniedByCallback: require login）
+        val guestCookie = link.guestCookie
+        val isGuestLink = guestCookie.isNotBlank()
+        val effectiveCredential = if (isGuestLink) {
+            guestCookie
+        } else {
+            when (currentPlatform) {
+                SharePlatform.QUARK -> accountRepository.refreshIfPrimary(credential)
+                SharePlatform.UC -> ucAccountRepository.refreshIfPrimary(credential)
+                else -> credential
+            }
+        }
+        val headers = downloadHeaders(link, credential, effectiveCredential)
         // 夸克直链：原样使用（关闭节点改写/探测，避免消耗直链额度与节点签名 412）
         val effectiveUrl = if (isQuark) {
             QuarkCdn.fastest(link.downloadUrl, if (isGuestLink) guestCookie else effectiveCredential)
@@ -2055,7 +2228,7 @@ class ResolveViewModel(
                 try {
                     val prefix = mirrorPrefixProvider()
                     downloadManager.enqueue(
-                        url = if (link.downloadUrl.startsWith("https://api.github.com/")) link.downloadUrl else UpdateChecker.mirrorUrl(link.downloadUrl, prefix),
+                        url = UpdateChecker.mirrorUrl(link.downloadUrl, prefix),
                         fileName = link.filename,
                         size = link.size,
                         platform = DownloadPlatform.GITHUB,
@@ -2159,5 +2332,44 @@ class ResolveViewModel(
                 multiSourceDownloadProvider
             ) as T
         }
+    }
+}
+
+/** 可在线预览的视频扩展名 */
+private val PREVIEW_VIDEO_EXTS = setOf(
+    "mp4", "mkv", "mov", "avi", "webm", "flv", "ts", "m3u8", "wmv", "rmvb", "m4v", "mpg", "mpeg"
+)
+
+/**
+ * 文件名自然序：数字段按数值比（第2集 < 第10集），其余按不区分大小写的字典序。
+ * 连播顺序靠它，教学视频的集数命名基本都吃这一套。
+ */
+private object NaturalNameComparator : Comparator<String> {
+    override fun compare(a: String, b: String): Int {
+        var i = 0
+        var j = 0
+        while (i < a.length && j < b.length) {
+            val ca = a[i]
+            val cb = b[j]
+            if (ca.isDigit() && cb.isDigit()) {
+                var iEnd = i
+                while (iEnd < a.length && a[iEnd].isDigit()) iEnd++
+                var jEnd = j
+                while (jEnd < b.length && b[jEnd].isDigit()) jEnd++
+                val na = a.substring(i, iEnd).trimStart('0')
+                val nb = b.substring(j, jEnd).trimStart('0')
+                if (na.length != nb.length) return na.length - nb.length
+                val byDigits = na.compareTo(nb)
+                if (byDigits != 0) return byDigits
+                i = iEnd
+                j = jEnd
+            } else {
+                val byChar = ca.lowercaseChar().compareTo(cb.lowercaseChar())
+                if (byChar != 0) return byChar
+                i++
+                j++
+            }
+        }
+        return (a.length - i) - (b.length - j)
     }
 }
