@@ -1993,11 +1993,8 @@ class ResolveViewModel(
             }
         }
         previewCleanup = link.cleanupDirFid?.let { it to (credential ?: "") }
-        val url = if (currentPlatform == SharePlatform.QUARK) {
-            QuarkCdn.fastest(link.downloadUrl, effectiveCredential)
-        } else {
-            link.downloadUrl
-        }
+        // 预览不用 CDN 节点优选改写域名：签名直链换 host 后 ffplay 会被拒（点开即退出），用原始直链
+        val url = link.downloadUrl
         return VideoMedia(
             url = url,
             kind = VideoMediaKind.VIDEO,
