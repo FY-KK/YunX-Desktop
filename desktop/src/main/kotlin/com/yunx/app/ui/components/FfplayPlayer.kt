@@ -1,6 +1,9 @@
 package com.yunx.app.ui.components
 
 import androidx.compose.foundation.Image
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -222,16 +225,37 @@ private fun FfplayStage(
                 )
             }
         }
-        FfplayControls(
-            controller = controller,
-            title = title,
-            fullscreen = fullscreen,
-            onToggleFullscreen = onToggleFullscreen,
-            onClose = onClose,
-            playlistLabel = playlistLabel,
-            onPrev = onPrev,
-            onNext = onNext
-        )
+        // 控制条自动隐藏：鼠标动了就出现，静止 2.5 秒淡出。
+        // 视频区被 ffplay 原生窗口盖住，Compose 收不到鼠标事件，改轮询系统鼠标位置。
+        var showControls by remember { mutableStateOf(true) }
+        LaunchedEffect(Unit) {
+            var lastPos: java.awt.Point? = null
+            var idleMs = 0L
+            while (true) {
+                kotlinx.coroutines.delay(250)
+                val pos = runCatching { java.awt.MouseInfo.getPointerInfo()?.location }.getOrNull()
+                if (pos != null && pos != lastPos) {
+                    lastPos = pos
+                    idleMs = 0L
+                    showControls = true
+                } else {
+                    idleMs += 250
+                    if (idleMs >= 2500) showControls = false
+                }
+            }
+        }
+        AnimatedVisibility(visible = showControls, enter = fadeIn(), exit = fadeOut()) {
+            FfplayControls(
+                controller = controller,
+                title = title,
+                fullscreen = fullscreen,
+                onToggleFullscreen = onToggleFullscreen,
+                onClose = onClose,
+                playlistLabel = playlistLabel,
+                onPrev = onPrev,
+                onNext = onNext
+            )
+        }
     }
 }
 
