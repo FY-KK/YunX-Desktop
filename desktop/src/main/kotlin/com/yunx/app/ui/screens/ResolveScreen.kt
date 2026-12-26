@@ -78,6 +78,7 @@ import com.yunx.app.data.network.video.VideoLinkParser
 import com.yunx.app.data.network.SharePlatform
 import com.yunx.app.data.network.model.ShareFile
 import com.yunx.app.ui.SnackbarController
+import com.yunx.app.ui.components.VideoPreviewOverlay
 import com.yunx.app.ui.components.GitHubMarkdownImageTransformer
 import com.yunx.app.ui.components.rememberDownloadDirPicker
 import com.yunx.app.ui.resolve.DownloadLinkDialog
@@ -455,6 +456,44 @@ fun ResolveScreen(
             }
         )
     }
+
+    // 在线预览（网盘分享视频边下边播 + 本文件夹连播）
+    if (viewModel.isFetchingPreview && viewModel.previewMedia == null) {
+        AlertDialog(
+            onDismissRequest = { },
+            confirmButton = { },
+            title = { Text("在线预览") },
+            text = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(24.dp),
+                        strokeWidth = 2.dp
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Text(
+                        text = "正在获取预览链接，请稍候…",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
+            }
+        )
+    }
+    VideoPreviewOverlay(
+        media = viewModel.previewMedia,
+        onDismiss = { viewModel.dismissPreview() },
+        playlistLabel = if (viewModel.previewPlaylist.size > 1) {
+            "第 ${viewModel.previewIndex + 1} / ${viewModel.previewPlaylist.size} 集"
+        } else {
+            ""
+        },
+        onPrev = if (viewModel.previewIndex > 0) ({ viewModel.previewPrev() }) else null,
+        onNext = if (viewModel.previewIndex + 1 < viewModel.previewPlaylist.size) {
+            ({ viewModel.previewNext() })
+        } else {
+            null
+        },
+        onEnded = { viewModel.onPreviewEnded() }
+    )
 
     // 下载直链弹窗
     downloadLink?.let { link ->
