@@ -158,9 +158,13 @@ private fun FfplayStage(
             firstFullscreen = false
             return@LaunchedEffect
         }
-        // 不再重启进程（重启要重新取流，会加载+卡顿）；只等窗口尺寸稳定后重新嵌入
-        kotlinx.coroutines.delay(600)
-        controller.reembed()
+        // 手机版做法：不重建播放器，只改容器尺寸+隐藏系统栏，播放器跟随容器。
+        // 桌面对应：不重启进程，全屏过渡期间反复按视频区实际尺寸重新嵌入原生窗口，
+        // 直到尺寸稳定（过渡中 bounds 会多次变化，只嵌一次会错位/残影）。
+        repeat(8) {
+            kotlinx.coroutines.delay(300)
+            controller.reembed()
+        }
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -721,7 +725,6 @@ private class FfplayPreviewController(
     fun updateBounds(x: Int, y: Int, w: Int, h: Int) {
         if (w <= 0 || h <= 0) return
         val prev = bounds
-        if (prev != null && prev[0] == x && prev[1] == y && prev[2] == w && prev[3] == h) return
         bounds = intArrayOf(x, y, w, h)
         if (embedded == true) window?.let { FfplayWindowFx.moveWindow(it, x, y, w, h) }
     }
