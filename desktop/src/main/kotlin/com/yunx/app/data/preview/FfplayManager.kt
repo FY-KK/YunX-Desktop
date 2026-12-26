@@ -532,15 +532,13 @@ object FfplayManager {
             cmd += "-referer"
             cmd += it
         }
-        lookup("Cookie")?.takeIf { it.isNotBlank() }?.let {
-            cmd += "-cookies"
-            cmd += it
-        }
-        // 其余自定义头（如 Origin）走 -headers，多行用 \r\n 分隔；
+        // Cookie 也走 -headers 原样发送：ffplay 的 -cookies 会改写格式，
+        // 夸克 CDN 校验不过直接回 4XX（点开即退出）。
+        // 其余自定义头（如 Origin）同样走 -headers，多行用 \r\n 分隔；
         // ProcessBuilder 不经 shell，转义字符可原样传递。
         val rest = headers.filterKeys {
             !it.equals("User-Agent", true) && !it.equals("Referer", true) &&
-                !it.equals("Cookie", true) && !it.equals("Range", true)
+                !it.equals("Range", true)
         }
         if (rest.isNotEmpty()) {
             cmd += "-headers"
