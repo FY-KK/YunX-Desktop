@@ -718,15 +718,14 @@ internal object PreviewFullscreen {
         val state = windowState
         if (on) {
             if (active) return
-            if (state?.placement == WindowPlacement.Fullscreen) return
-            if (win != null && win.graphicsConfiguration?.device?.fullScreenWindow != null) return
             active = true
-            // 以进入前的 Compose 布局判断是否最大化：系统级全屏会把 AWT 的 MAXIMIZED_BOTH 位清掉，
-            // 用 extendedState 判定会拿到错误结果，从而把普通窗口错误地恢复成最大化
             previousPlacement = state?.placement ?: WindowPlacement.Floating
             previousBounds =
                 if (previousPlacement == WindowPlacement.Maximized) null else win?.bounds
-            state?.placement = WindowPlacement.Fullscreen
+            // 不用系统级全屏（WindowPlacement.Fullscreen）：Windows 上进出后
+            // Compose 渲染表面不重建，界面按全屏比例残留、窗口矩形错乱（实测画面只剩一半）。
+            // 改用最大化铺满工作区，进出只是普通窗口尺寸变化，渲染表面正常跟随。
+            state?.placement = WindowPlacement.Maximized
         } else {
             if (!active) return
             active = false
@@ -734,30 +733,19 @@ internal object PreviewFullscreen {
             val bounds = previousBounds
             previousPlacement = WindowPlacement.Floating
             previousBounds = null
-            val device = win?.graphicsConfiguration?.device
-            if (device != null && device.fullScreenWindow != null) {
-                // 退出系统级全屏：Compose 自身在 Win/Linux 进全屏也走这套 API，是唯一可靠的出口
-                runCatching { device.setFullScreenWindow(null) }
-            }
             if (wasMaximized) {
-                // 恢复最大化要晚于退出全屏一拍：同一 tick 直接改 extendedState 会让窗口被异常放大
-                // （实测 2062x1118 → 2578x1398）。放到下一轮 EDT 事件里再恢复即正常。
-                val frame = win as? java.awt.Frame
-                if (frame != null) {
+                state?.placement = WindowPlacement.Maximized
+            } else {
+                state?.placement = WindowPlacement.Floating
+                if (win != null && bounds != null) {
                     SwingUtilities.invokeLater {
                         runCatching {
-                            frame.extendedState = frame.extendedState or java.awt.Frame.MAXIMIZED_BOTH
+                            win.bounds = bounds
+                            win.validate()
+                            win.repaint()
                         }
-                        refresh(frame)
                     }
                 }
-            } else if (win != null && bounds != null) {
-                // 普通状态：显式还原矩形，不依赖 AWT 的「记忆普通尺寸」（可能被污染而变小）
-                runCatching {
-                    win.bounds = bounds
-                    win.validate()
-                }
-                refresh(win)
             }
         }
     }
