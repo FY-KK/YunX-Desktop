@@ -146,6 +146,18 @@ private fun FfplayStage(
         onDispose { controller.dispose() }
     }
 
+    // 全屏进/出时原生子窗口跟不上宿主窗口尺寸变化（画面错位、卡死、控件唤不出）：
+    // 等窗口尺寸稳定后从当前进度重启 ffplay，重新嵌入到正确位置。
+    var firstFullscreen by remember { mutableStateOf(true) }
+    LaunchedEffect(fullscreen) {
+        if (firstFullscreen) {
+            firstFullscreen = false
+            return@LaunchedEffect
+        }
+        kotlinx.coroutines.delay(450)
+        controller.seekTo(controller.positionMs)
+    }
+
     Column(modifier = Modifier.fillMaxSize()) {
         // 视频区：只是「告诉原生窗口该占哪块地方」，本身不画东西
         Box(
