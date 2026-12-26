@@ -508,6 +508,10 @@ object FfplayManager {
             "-loglevel", "info",
             "-stats",
             "-autoexit",
+            // 网络直链抗卡顿：无限缓冲 + 丢帧保同步 + 快速解码
+            "-infbuf",
+            "-framedrop",
+            "-fast",
             "-window_title", title.ifBlank { "云析 预览" }
         )
         // ffplay 的窗口是「首帧解码后才创建」的，创建时默认落在屏幕中间，
