@@ -738,19 +738,28 @@ internal object PreviewFullscreen {
             previousPlacement = WindowPlacement.Floating
             previousBounds = null
             isActive.value = false
+            // 先退系统级全屏，再还原布局/矩形，最后强制重建渲染表面（避免界面残留全屏比例）
+            val device = win?.graphicsConfiguration?.device
+            if (device != null && device.fullScreenWindow != null) {
+                runCatching { device.setFullScreenWindow(null) }
+            }
             if (wasMaximized) {
                 state?.placement = WindowPlacement.Maximized
             } else {
                 state?.placement = WindowPlacement.Floating
-                if (win != null && bounds != null) {
-                    SwingUtilities.invokeLater {
-                        runCatching {
-                            win.bounds = bounds
-                            win.validate()
-                            win.repaint()
-                        }
+            }
+            if (win != null) {
+                val timer = javax.swing.Timer(350) { evt ->
+                    (evt.source as javax.swing.Timer).stop()
+                    runCatching {
+                        if (!wasMaximized && bounds != null) win.bounds = bounds
+                        win.validate()
+                        win.repaint()
                     }
+                    refresh(win)
                 }
+                timer.isRepeats = false
+                timer.start()
             }
         }
     }
