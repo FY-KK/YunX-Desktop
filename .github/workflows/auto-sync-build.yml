@@ -1,0 +1,79 @@
+name: Auto Sync Upstream & Build
+
+on:
+  schedule:
+    # 每天北京时间 03:30 检查原版更新
+    - cron: '30 19 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync-and-build:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - name: Merge upstream into fork
+        id: merge
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $resp = gh api -X POST repos/${{ github.repository }}/merge-upstream -f branch=main | ConvertFrom-Json
+          Write-Host $resp.message
+          if ($resp.message -match 'up to date') {
+            "changed=false" >> $env:GITHUB_OUTPUT
+          } else {
+            "changed=true" >> $env:GITHUB_OUTPUT
+          }
+
+      - name: Checkout merged code
+        if: steps.merge.outputs.changed == 'true' || github.event_name == 'workflow_dispatch'
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Set up JDK 17
+        if: steps.merge.outputs.changed == 'true' || github.event_name == 'workflow_dispatch'
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Cache Gradle
+        if: steps.merge.outputs.changed == 'true' || github.event_name == 'workflow_dispatch'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('gradle/wrapper/gradle-wrapper.properties', 'gradle.properties', '**/*.gradle.kts') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
+      - name: Build portable package
+        if: steps.merge.outputs.changed == 'true' || github.event_name == 'workflow_dispatch'
+        shell: powershell
+        run: .\portable-package.ps1
+
+      - name: Zip portable package
+        if: steps.merge.outputs.changed == 'true' || github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        run: |
+          Push-Location .\release
+          try {
+            & 7z a -tzip -mx=5 "..\YunX-Desktop-preview-portable.zip" "YunX-Desktop" | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "7z 打包失败" }
+          } finally {
+            Pop-Location
+          }
+
+      - name: Publish to preview release
+        if: steps.merge.outputs.changed == 'true' || github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release delete preview-latest --yes --cleanup-tag
+          gh release create preview-latest YunX-Desktop-preview-portable.zip --title "云析电脑版改版（在线预览+连播）" --notes "自动合并原版更新后构建的免安装便携包，解压后双击 exe 运行。"
