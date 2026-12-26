@@ -600,7 +600,7 @@ private class FfplayPreviewController(
                             }
                         }
                     }
-                    if (FAILURE.containsMatchIn(line)) lastFailure = line.trim()
+                    if (FAILURE.containsMatchIn(line)) lastFailure = line.trim().replace(Regex("https?://\\S+"), "直链")
                 }
             }
         } catch (t: Throwable) {
