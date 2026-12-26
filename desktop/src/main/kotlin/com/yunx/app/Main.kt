@@ -232,7 +232,6 @@ fun main(args: Array<String>) {
             }
         }
         androidx.compose.runtime.CompositionLocalProvider(*providedValues) {
-        val previewFullscreen by com.yunx.app.ui.components.PreviewFullscreen.isActive
         Window(
             onCloseRequest = {
                 if (!suppressCloseRequest) closeRequested = true
@@ -240,7 +239,6 @@ fun main(args: Array<String>) {
             title = "云析 YunX-Desktop",
             state = windowState,
             icon = remember { loadWindowIcon() },
-            undecorated = previewFullscreen,
         ) {
             androidx.compose.runtime.SideEffect {
                 mainWindow = window as? java.awt.Frame
