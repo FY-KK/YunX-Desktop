@@ -711,6 +711,11 @@ private class FfplayPreviewController(
         playing = false
         if (disposed) return
         when {
+            code == 0 && !seenPlayback -> {
+                // 还没播出画面就退出：不是播完，是直链被拒/流中断，把 ffplay 的报错露出来
+                error = lastFailure ?: "在线预览未能开始播放（直链可能被网盘拒绝，请重试或先登录夸克）"
+                statusText = ""
+            }
             code == 0 -> {
                 val finished = seenPlayback &&
                     (durationMs <= 0L || positionMs >= durationMs - 3000L)
