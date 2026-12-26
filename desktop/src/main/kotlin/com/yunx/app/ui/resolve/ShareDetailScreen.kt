@@ -1,7 +1,6 @@
 package com.yunx.app.ui.resolve
 
 import com.yunx.app.ui.theme.animateItemIfAllowed
-import com.yunx.app.util.FileTimeFormat
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.combinedClickable
@@ -36,6 +35,7 @@ import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.PlayCircleOutline
 import androidx.compose.material.icons.outlined.SaveAlt
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -224,6 +224,18 @@ fun ShareDetailScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
+                            if (files.any { viewModel.isPreviewableVideo(it) }) {
+                                TextButton(onClick = { viewModel.previewFolder(files) }) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.PlayCircleOutline,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("连播本文件夹")
+                                }
+                            }
                             IconButton(onClick = onShowHistory) {
                                 Icon(
                                     imageVector = Icons.Outlined.History,
@@ -302,6 +314,11 @@ fun ShareDetailScreen(
                     },
                     onContextMenu = if (!viewModel.multiSelectMode) {
                         { viewModel.enterMultiSelect(file) }
+                    } else {
+                        null
+                    },
+                    onPreview = if (!viewModel.multiSelectMode && viewModel.isPreviewableVideo(file)) {
+                        { viewModel.previewFile(file, files) }
                     } else {
                         null
                     },
@@ -662,6 +679,8 @@ internal fun ShareFileRow(
     onMore: (() -> Unit)? = null,
     /** 右键 / 长按 / 更多菜单（打开该行的操作菜单；多选模式下为 null） */
     onContextMenu: (() -> Unit)? = null,
+    /** 非空时行尾显示「在线预览」按钮，双击行也触发（视频文件；多选模式下为 null） */
+    onPreview: (() -> Unit)? = null,
     /** 多选模式：是否选中 */
     selected: Boolean = false,
     /** 是否显示行首复选框（仅多选模式列表传 true；移动/转存等选择器不显示） */
@@ -679,7 +698,9 @@ internal fun ShareFileRow(
             .combinedClickable(
                 onClick = onClick,
                 // 桌面端常见习惯是右键，但手机式「长按」也保留，两边都能打开菜单
-                onLongClick = openMenu
+                onLongClick = openMenu,
+                // 视频双击直接在线预览（单击仍是原来的取下载直链）
+                onDoubleClick = onPreview
             )
             .onPointerEvent(PointerEventType.Press) { event ->
                 if (event.buttons.isSecondaryPressed) openMenu?.invoke()
@@ -746,18 +767,21 @@ internal fun ShareFileRow(
                     }
                 }
                 Spacer(modifier = Modifier.height(2.dp))
-                // 副标题：文件夹/大小 · 修改时间（各网盘时间字段格式不统一，统一走 FileTimeFormat）
                 Text(
-                    text = buildString {
-                        append(if (file.isdir) "文件夹" else formatSize(file.fsize))
-                        val modified = FileTimeFormat.short(file.modifyTime)
-                        if (modified.isNotBlank()) append("  ·  ").append(modified)
-                    },
+                    text = if (file.isdir) "文件夹" else formatSize(file.fsize),
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            }
+            if (onPreview != null) {
+                IconButton(onClick = onPreview, modifier = Modifier.size(36.dp)) {
+                    Icon(
+                        imageVector = Icons.Outlined.PlayCircleOutline,
+                        contentDescription = "在线预览",
+                        modifier = Modifier.size(20.dp),
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
             }
             if (onSave != null) {
                 IconButton(onClick = onSave, modifier = Modifier.size(36.dp)) {
