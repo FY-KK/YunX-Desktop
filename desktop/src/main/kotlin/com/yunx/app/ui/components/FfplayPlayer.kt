@@ -155,8 +155,10 @@ private fun FfplayStage(
             firstFullscreen = false
             return@LaunchedEffect
         }
-        kotlinx.coroutines.delay(450)
+        kotlinx.coroutines.delay(1000)
         controller.seekTo(controller.positionMs)
+        kotlinx.coroutines.delay(1800)
+        controller.reembed()
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -684,6 +686,12 @@ private class FfplayPreviewController(
         // 一直没等到可用的宿主/尺寸：窗口可能已经出现在屏幕外，搬回可见区
         FfplayWindowFx.findWindowForProcess(p.pid())?.let { FfplayWindowFx.revealWindow(it) }
         statusText = "FFplay 已在独立窗口播放（未能及时嵌入）"
+    }
+
+    /** 强制把原生子窗口按当前视频区尺寸重新嵌入（全屏退出后尺寸恢复慢，补一次） */
+    fun reembed() {
+        val b = bounds ?: return
+        if (embedded == true) window?.let { FfplayWindowFx.moveWindow(it, b[0], b[1], b[2], b[3]) }
     }
 
     /** 视频区位置/尺寸变化 → 同步原生子窗口（坐标为宿主客户区坐标） */
