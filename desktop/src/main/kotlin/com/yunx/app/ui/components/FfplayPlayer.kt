@@ -270,7 +270,7 @@ private fun FfplayStage(
                 }
                 overlay.contentPane.add(panel)
                 overlay.isAlwaysOnTop = true
-                overlay.isFocusableWindowState = false
+                overlay.setFocusableWindowState(false)
                 val screen = java.awt.Toolkit.getDefaultToolkit().screenSize
                 overlay.setBounds(0, screen.height - 110, screen.width, 110)
                 overlay.isVisible = true
