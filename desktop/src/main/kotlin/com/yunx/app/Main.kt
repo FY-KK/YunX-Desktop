@@ -234,6 +234,8 @@ fun main(args: Array<String>) {
         androidx.compose.runtime.CompositionLocalProvider(*providedValues) {
         Window(
             onCloseRequest = {
+                // 全屏看视频时点关闭直接走关闭流程，不用先关视频
+                runCatching { com.yunx.app.ui.components.PreviewFullscreen.set(false) }
                 if (!suppressCloseRequest) closeRequested = true
             },
             title = "云析 YunX-Desktop",
