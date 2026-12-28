@@ -241,7 +241,9 @@ private fun FfplayStage(
                 if (pos != null && pos != lastPos) {
                     lastPos = pos
                     idleMs = 0L
-                    showControls = true
+                    // 全屏时只有鼠标移到屏幕底部区域才出控制条（截图时动鼠标不打扰）
+                    val screenH = java.awt.Toolkit.getDefaultToolkit().screenSize.height
+                    if (!fullscreen || pos.y > screenH - 160) showControls = true
                 } else {
                     idleMs += 250
                     if (idleMs >= 2500) showControls = false
@@ -791,8 +793,17 @@ private class FfplayPreviewController(
 
     /** 暂停/继续：ffplay 无可靠的状态回读，乐观切换 + 转发 `p` */
     fun togglePlayPause() {
-        playing = !playing
-        sendKey(VK_P)
+        if (playing) {
+            // sendKey 到 ffplay 子窗口不可靠（UI 变了视频没停，实测）：
+            // 抓当前帧后停进程，画面停在最后一帧
+            window?.let { FfplayWindowFx.captureWindow(it) }
+                ?.let { frozenFrame = it.toComposeImageBitmap() }
+            stopProcess()
+            playing = false
+            statusText = "已暂停"
+        } else {
+            startAt(positionMs)
+        }
     }
 
     fun toggleMute() {

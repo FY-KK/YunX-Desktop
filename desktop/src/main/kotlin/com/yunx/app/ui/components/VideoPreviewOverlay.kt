@@ -747,8 +747,15 @@ internal object PreviewFullscreen {
                     (screen.width / scale).dp, (screen.height / scale + titleBar).dp
                 )
             }
-            if (win != null) {
-                SwingUtilities.invokeLater { runCatching { win.isAlwaysOnTop = true } }
+            if (win != null && gc != null) {
+                val screen = gc.bounds
+                SwingUtilities.invokeLater {
+                    runCatching {
+                        win.isAlwaysOnTop = true
+                        // 直接设 AWT 矩形盖满整屏（含任务栏），WindowState 会被工作区限制
+                        win.setBounds(screen.x, screen.y - 36, screen.width, screen.height + 36)
+                    }
+                }
             }
         } else {
             if (!active) return
