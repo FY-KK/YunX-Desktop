@@ -749,13 +749,17 @@ internal object PreviewFullscreen {
             }
             if (win != null && gc != null) {
                 val screen = gc.bounds
-                SwingUtilities.invokeLater {
+                // Compose 会按 WindowState 把矩形改回工作区，重复设几次盖满整屏
+                var tries = 0
+                val timer = javax.swing.Timer(300) { evt ->
+                    tries++
                     runCatching {
                         win.isAlwaysOnTop = true
-                        // 直接设 AWT 矩形盖满整屏（含任务栏），WindowState 会被工作区限制
                         win.setBounds(screen.x, screen.y - 36, screen.width, screen.height + 36)
                     }
+                    if (tries >= 10 || !active) (evt.source as javax.swing.Timer).stop()
                 }
+                timer.start()
             }
         } else {
             if (!active) return

@@ -238,13 +238,14 @@ private fun FfplayStage(
             while (true) {
                 kotlinx.coroutines.delay(250)
                 val pos = runCatching { java.awt.MouseInfo.getPointerInfo()?.location }.getOrNull()
-                if (pos != null && pos != lastPos) {
+                val screenH = java.awt.Toolkit.getDefaultToolkit().screenSize.height
+                val atBottom = !fullscreen || (pos != null && pos.y > screenH - 160)
+                if (pos != null && pos != lastPos && atBottom) {
                     lastPos = pos
                     idleMs = 0L
-                    // 全屏时只有鼠标移到屏幕底部区域才出控制条（截图时动鼠标不打扰）
-                    val screenH = java.awt.Toolkit.getDefaultToolkit().screenSize.height
-                    if (!fullscreen || pos.y > screenH - 160) showControls = true
+                    showControls = true
                 } else {
+                    if (pos != null) lastPos = pos
                     idleMs += 250
                     if (idleMs >= 2500) showControls = false
                 }
