@@ -22,9 +22,12 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          $before = gh api repos/${{ github.repository }}/commits/main --jq .sha
           $resp = gh api -X POST repos/${{ github.repository }}/merge-upstream -f branch=main | ConvertFrom-Json
           Write-Host $resp.message
-          if ($resp.message -match 'up to date') {
+          $after = gh api repos/${{ github.repository }}/commits/main --jq .sha
+          Write-Host "before=$before after=$after"
+          if ($before -eq $after) {
             "changed=false" >> $env:GITHUB_OUTPUT
           } else {
             "changed=true" >> $env:GITHUB_OUTPUT
