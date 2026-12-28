@@ -27,7 +27,11 @@ jobs:
           Write-Host $resp.message
           $after = gh api repos/${{ github.repository }}/commits/main --jq .sha
           Write-Host "before=$before after=$after"
-          if ($before -eq $after) {
+          # 补构建：已发布版本与最新代码不一致（上次构建失败）也要构建
+          $published = gh api repos/${{ github.repository }}/git/ref/tags/preview-latest --jq .object.sha 2>$null
+          if (-not $published) { $published = "none" }
+          Write-Host "published=$published"
+          if (($before -eq $after) -and ($published -eq $after)) {
             "changed=false" >> $env:GITHUB_OUTPUT
           } else {
             "changed=true" >> $env:GITHUB_OUTPUT
