@@ -231,6 +231,31 @@ internal object FfplayWindowFx {
         }.onFailure { Log.w(TAG, "ffplay 窗口嵌入失败: ${it.message}") }.getOrDefault(false)
     }
 
+    private var savedHostStyle: Int? = null
+
+    /** Win32 真全屏：去标题栏边框 + 置顶盖满整屏（含任务栏） */
+    fun hostFullscreen(win: java.awt.Window, x: Int, y: Int, w: Int, h: Int) {
+        val api = user32 ?: return
+        runCatching {
+            val hwnd = WinDef.HWND(Pointer(Native.getWindowID(win)))
+            if (savedHostStyle == null) savedHostStyle = api.GetWindowLongW(hwnd, -16)
+            val style = api.GetWindowLongW(hwnd, -16)
+            // WS_CAPTION 0x00C00000 | WS_THICKFRAME 0x00040000
+            api.SetWindowLongW(hwnd, -16, style and 0x00C40000.inv())
+            api.SetWindowPos(hwnd, WinDef.HWND(Pointer(-1L)), x, y, w, h, 0x0020 or 0x0040)
+        }
+    }
+
+    fun hostRestore(win: java.awt.Window) {
+        val api = user32 ?: return
+        runCatching {
+            val hwnd = WinDef.HWND(Pointer(Native.getWindowID(win)))
+            savedHostStyle?.let { api.SetWindowLongW(hwnd, -16, it) }
+            savedHostStyle = null
+            api.SetWindowPos(hwnd, WinDef.HWND(Pointer(-2L)), 0, 0, 0, 0, 0x0001 or 0x0002 or 0x0020)
+        }
+    }
+
     /** 同步子窗口位置（坐标为宿主**客户区**坐标，与 Compose 的 boundsInWindow 一致） */
     fun moveWindow(child: WinDef.HWND, x: Int, y: Int, w: Int, h: Int) {
         val api = user32 ?: return
