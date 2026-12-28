@@ -730,6 +730,14 @@ internal object PreviewFullscreen {
             // 改为把窗口矩形撑到整块屏幕（含任务栏区域）+ 置顶，进出只是普通尺寸变化。
             isActive.value = true
             state?.placement = WindowPlacement.Fullscreen
+            // Compose 的 Fullscreen placement 在 Windows 上可能不生效（任务栏还在），
+            // 直接用 AWT 设备全屏兜底
+            val device = win?.graphicsConfiguration?.device
+            if (win != null && device != null && device.isFullScreenSupported) {
+                SwingUtilities.invokeLater {
+                    runCatching { device.setFullScreenWindow(win) }
+                }
+            }
         } else {
             if (!active) return
             active = false
