@@ -46,7 +46,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.awt.SwingPanel
 import androidx.compose.ui.window.WindowPlacement
 import androidx.compose.ui.window.WindowState
@@ -729,13 +731,18 @@ internal object PreviewFullscreen {
             // Compose 渲染表面不重建，界面按全屏比例残留、窗口矩形错乱（实测画面只剩一半）。
             // 改为把窗口矩形撑到整块屏幕（含任务栏区域）+ 置顶，进出只是普通尺寸变化。
             isActive.value = true
-            // 只用 AWT 设备全屏，不动 Compose placement：两者同时设会互相打架，
-            // 表现为点全屏闪一下又退回窗口。
-            val device = win?.graphicsConfiguration?.device
-            if (win != null && device != null && device.isFullScreenSupported) {
-                SwingUtilities.invokeLater {
-                    runCatching { device.setFullScreenWindow(win) }
-                }
+            // 不用系统级全屏（Compose 渲染表面不重建，界面重复残影，实测）。
+            // 用 WindowState 把窗口撑到整块屏幕（含任务栏）+ 置顶，侧栏顶栏已隐藏。
+            val gc = win?.graphicsConfiguration
+            if (state != null && gc != null) {
+                val scale = gc.defaultTransform.scaleX
+                val screen = gc.bounds
+                state.placement = WindowPlacement.Floating
+                state.position = WindowPosition((screen.x / scale).dp, (screen.y / scale).dp)
+                state.size = DpSize((screen.width / scale).dp, (screen.height / scale).dp)
+            }
+            if (win != null) {
+                SwingUtilities.invokeLater { runCatching { win.isAlwaysOnTop = true } }
             }
         } else {
             if (!active) return
@@ -745,11 +752,7 @@ internal object PreviewFullscreen {
             previousPlacement = WindowPlacement.Floating
             previousBounds = null
             isActive.value = false
-            // 先退系统级全屏，再还原布局/矩形，最后强制重建渲染表面（避免界面残留全屏比例）
-            val device = win?.graphicsConfiguration?.device
-            if (device != null && device.fullScreenWindow != null) {
-                runCatching { device.setFullScreenWindow(null) }
-            }
+            if (win != null) runCatching { win.isAlwaysOnTop = false }
             if (wasMaximized) {
                 state?.placement = WindowPlacement.Maximized
             } else {
