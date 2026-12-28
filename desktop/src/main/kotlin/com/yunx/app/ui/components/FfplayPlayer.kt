@@ -40,6 +40,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -232,6 +233,7 @@ private fun FfplayStage(
         // 控制条自动隐藏：鼠标动了就出现，静止 2.5 秒淡出。
         // 视频区被 ffplay 原生窗口盖住，Compose 收不到鼠标事件，改轮询系统鼠标位置。
         var showControls by remember { mutableStateOf(true) }
+        val fullscreenNow by rememberUpdatedState(fullscreen)
         LaunchedEffect(Unit) {
             var lastPos: java.awt.Point? = null
             var idleMs = 0L
@@ -239,7 +241,7 @@ private fun FfplayStage(
                 kotlinx.coroutines.delay(250)
                 val pos = runCatching { java.awt.MouseInfo.getPointerInfo()?.location }.getOrNull()
                 val screenH = java.awt.Toolkit.getDefaultToolkit().screenSize.height
-                val atBottom = !fullscreen || (pos != null && pos.y > screenH - 160)
+                val atBottom = !fullscreenNow || (pos != null && pos.y > screenH - 160)
                 if (pos != null && pos != lastPos && atBottom) {
                     lastPos = pos
                     idleMs = 0L

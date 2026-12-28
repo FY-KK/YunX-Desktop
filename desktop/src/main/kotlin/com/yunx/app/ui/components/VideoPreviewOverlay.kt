@@ -749,17 +749,9 @@ internal object PreviewFullscreen {
             }
             if (win != null && gc != null) {
                 val screen = gc.bounds
-                // Compose 会按 WindowState 把矩形改回工作区，重复设几次盖满整屏
-                var tries = 0
-                val timer = javax.swing.Timer(300) { evt ->
-                    tries++
-                    runCatching {
-                        win.isAlwaysOnTop = true
-                        win.setBounds(screen.x, screen.y - 36, screen.width, screen.height + 36)
-                    }
-                    if (tries >= 10 || !active) (evt.source as javax.swing.Timer).stop()
-                }
-                timer.start()
+                com.yunx.app.data.preview.FfplayWindowFx.hostFullscreen(
+                    win, screen.x, screen.y, screen.width, screen.height
+                )
             }
         } else {
             if (!active) return
@@ -769,7 +761,7 @@ internal object PreviewFullscreen {
             previousPlacement = WindowPlacement.Floating
             previousBounds = null
             isActive.value = false
-            if (win != null) runCatching { win.isAlwaysOnTop = false }
+            if (win != null) { runCatching { win.isAlwaysOnTop = false }; com.yunx.app.data.preview.FfplayWindowFx.hostRestore(win) }
             if (wasMaximized) {
                 state?.placement = WindowPlacement.Maximized
             } else {
