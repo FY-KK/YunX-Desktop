@@ -738,8 +738,14 @@ internal object PreviewFullscreen {
                 val scale = gc.defaultTransform.scaleX
                 val screen = gc.bounds
                 state.placement = WindowPlacement.Floating
-                state.position = WindowPosition((screen.x / scale).dp, (screen.y / scale).dp)
-                state.size = DpSize((screen.width / scale).dp, (screen.height / scale).dp)
+                // 向上移一个标题栏高度，把白色标题栏推出屏幕外
+                val titleBar = 36.0
+                state.position = WindowPosition(
+                    (screen.x / scale).dp, (screen.y / scale - titleBar).dp
+                )
+                state.size = DpSize(
+                    (screen.width / scale).dp, (screen.height / scale + titleBar).dp
+                )
             }
             if (win != null) {
                 SwingUtilities.invokeLater { runCatching { win.isAlwaysOnTop = true } }
