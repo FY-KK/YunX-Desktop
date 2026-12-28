@@ -729,9 +729,8 @@ internal object PreviewFullscreen {
             // Compose 渲染表面不重建，界面按全屏比例残留、窗口矩形错乱（实测画面只剩一半）。
             // 改为把窗口矩形撑到整块屏幕（含任务栏区域）+ 置顶，进出只是普通尺寸变化。
             isActive.value = true
-            state?.placement = WindowPlacement.Fullscreen
-            // Compose 的 Fullscreen placement 在 Windows 上可能不生效（任务栏还在），
-            // 直接用 AWT 设备全屏兜底
+            // 只用 AWT 设备全屏，不动 Compose placement：两者同时设会互相打架，
+            // 表现为点全屏闪一下又退回窗口。
             val device = win?.graphicsConfiguration?.device
             if (win != null && device != null && device.isFullScreenSupported) {
                 SwingUtilities.invokeLater {
