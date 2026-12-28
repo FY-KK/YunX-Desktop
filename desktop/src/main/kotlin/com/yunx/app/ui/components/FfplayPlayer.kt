@@ -270,7 +270,7 @@ private fun FfplayStage(
                 }
                 overlay.contentPane.add(panel)
                 overlay.isAlwaysOnTop = true
-                overlay.background = java.awt.Color(0, 0, 0, 0)
+                overlay.isFocusableWindowState = false
                 val screen = java.awt.Toolkit.getDefaultToolkit().screenSize
                 overlay.setBounds(0, screen.height - 110, screen.width, 110)
                 overlay.isVisible = true
@@ -281,6 +281,29 @@ private fun FfplayStage(
             }
             LaunchedEffect(showControls) {
                 overlay.isVisible = showControls
+                if (showControls) overlay.toFront()
+            }
+            // 全局按键：空格暂停/播放，Esc 退出全屏（焦点在 ffplay 子窗口时 Compose 收不到）
+            DisposableEffect(Unit) {
+                val dispatcher = java.awt.KeyEventDispatcher { e ->
+                    if (e.id == java.awt.event.KeyEvent.KEY_PRESSED) {
+                        when (e.keyCode) {
+                            java.awt.event.KeyEvent.VK_SPACE -> {
+                                controller.togglePlayPause(); true
+                            }
+                            java.awt.event.KeyEvent.VK_ESCAPE -> {
+                                onToggleFullscreen(); true
+                            }
+                            else -> false
+                        }
+                    } else false
+                }
+                java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager()
+                    .addKeyEventDispatcher(dispatcher)
+                onDispose {
+                    java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager()
+                        .removeKeyEventDispatcher(dispatcher)
+                }
             }
         }
         AnimatedVisibility(visible = showControls && !fullscreen, enter = fadeIn(), exit = fadeOut()) {
