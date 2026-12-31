@@ -36,6 +36,7 @@ import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.PlayCircleOutline
 import androidx.compose.material.icons.outlined.SaveAlt
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -44,6 +45,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -75,6 +77,9 @@ import com.yunx.app.data.network.SharePlatform
 import com.yunx.app.data.network.model.ShareFile
 import com.yunx.app.data.network.model.ShareSession
 import com.yunx.app.data.prefs.SettingsRepository
+import com.yunx.app.data.preview.NetdiskVideoCatalog
+import com.yunx.app.data.preview.VideoPlaybackHistory
+import com.yunx.app.ui.components.PlayerIcons
 import com.yunx.app.ui.components.ScrollToTopButton
 import com.yunx.app.ui.components.rememberDownloadDirPicker
 import com.yunx.app.ui.items.MultiSelectAction
@@ -168,6 +173,19 @@ fun ShareDetailScreen(
     // 文件列表滚动状态（返回顶部按钮用）
     val listState = rememberLazyListState()
     val pickDownloadDir = rememberDownloadDirPicker()
+    // 当前目录可在线预览的视频列表（按自然剧集顺序排序，供连播按钮与单行预览共用）
+    val videoPlaylist = remember(files) { NetdiskVideoCatalog.buildPlaylist(files) }
+    val lastWatchedVideo = remember(videoPlaylist, session.shareId) {
+        if (videoPlaylist.isEmpty()) null
+        else {
+            val history = VideoPlaybackHistory.shared
+            videoPlaylist
+                .mapNotNull { f -> history.recordFor(session.shareId, f.fid)?.let { f to it } }
+                .filter { !it.second.completed }
+                .maxByOrNull { it.second.updatedAt }
+                ?.first
+        }
+    }
     // 多选模式：底部批量操作栏 + 处理中弹窗
     // 内容抽成 lambda：仅 GitHub 平台包 PullToRefreshBox 下拉刷新，非 GitHub 路径原样渲染
     val listContent: @Composable () -> Unit = {
@@ -219,10 +237,39 @@ fun ShareDetailScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "共 ${files.size} 项",
+                                    text = if (videoPlaylist.isNotEmpty()) {
+                                        "共 ${files.size} 项 · 含 ${videoPlaylist.size} 个视频"
+                                    } else {
+                                        "共 ${files.size} 项"
+                                    },
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+                            }
+                            if (videoPlaylist.isNotEmpty()) {
+                                FilledTonalButton(
+                                    onClick = {
+                                        val target = lastWatchedVideo ?: videoPlaylist.first()
+                                        viewModel.openVideoPreview(target, files)
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    modifier = Modifier.padding(end = 4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.PlayCircleOutline,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = when {
+                                            lastWatchedVideo != null && videoPlaylist.size > 1 -> "继续连播"
+                                            videoPlaylist.size > 1 -> "连播视频 (${videoPlaylist.size})"
+                                            else -> "在线预览"
+                                        },
+                                        style = MaterialTheme.typography.labelLarge
+                                    )
+                                }
                             }
                             IconButton(onClick = onShowHistory) {
                                 Icon(
@@ -282,6 +329,7 @@ fun ShareDetailScreen(
             }
 
             items(files, key = { it.fid }) { file ->
+                val isVideo = NetdiskVideoCatalog.isVideoFile(file)
                 ShareFileRow(
                     file = file,
                     modifier = animateItemIfAllowed(),
@@ -293,6 +341,11 @@ fun ShareDetailScreen(
                         } else {
                             checkBaiduLimit(file) { viewModel.fetchDownloadLink(file) }
                         }
+                    },
+                    onPreviewVideo = if (!viewModel.multiSelectMode && isVideo) {
+                        { viewModel.openVideoPreview(file, files) }
+                    } else {
+                        null
                     },
                     // 仅夸克分享显示转存按钮（多选时隐藏）
                     onSave = if (!viewModel.multiSelectMode && viewModel.canSave) {
@@ -656,6 +709,8 @@ internal fun CrumbBar(
 internal fun ShareFileRow(
     file: ShareFile,
     onClick: () -> Unit,
+    /** 非空时行尾显示「预览」按钮（视频文件一键进入在线播放器） */
+    onPreviewVideo: (() -> Unit)? = null,
     /** 非空时行尾显示「转存」按钮 */
     onSave: (() -> Unit)? = null,
     /** 非空时行尾显示「更多」按钮（打开文件操作菜单） */
@@ -673,6 +728,7 @@ internal fun ShareFileRow(
 ) {
     // 打开操作菜单：右键、行尾「⋯」、左键长按三个入口，行为一致
     val openMenu: (() -> Unit)? = (onContextMenu ?: onMore)
+    val isVideo = !file.isdir && NetdiskVideoCatalog.isVideoFile(file)
     Card(
         modifier = modifier
             .fillMaxWidth()
@@ -711,21 +767,25 @@ internal fun ShareFileRow(
             Surface(
                 modifier = Modifier.size(40.dp),
                 shape = CircleShape,
-                color = if (file.isdir) {
-                    MaterialTheme.colorScheme.secondaryContainer
-                } else {
-                    MaterialTheme.colorScheme.surfaceContainerHighest
+                color = when {
+                    file.isdir -> MaterialTheme.colorScheme.secondaryContainer
+                    isVideo -> MaterialTheme.colorScheme.primaryContainer
+                    else -> MaterialTheme.colorScheme.surfaceContainerHighest
                 }
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
-                        imageVector = if (file.isdir) Icons.Outlined.Folder else Icons.Outlined.InsertDriveFile,
+                        imageVector = when {
+                            file.isdir -> Icons.Outlined.Folder
+                            isVideo -> PlayerIcons.VideoFile
+                            else -> Icons.Outlined.InsertDriveFile
+                        },
                         contentDescription = null,
                         modifier = Modifier.size(20.dp),
-                        tint = if (file.isdir) {
-                            MaterialTheme.colorScheme.onSecondaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
+                        tint = when {
+                            file.isdir -> MaterialTheme.colorScheme.onSecondaryContainer
+                            isVideo -> MaterialTheme.colorScheme.onPrimaryContainer
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
                         }
                     )
                 }
@@ -758,6 +818,21 @@ internal fun ShareFileRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+            }
+            if (onPreviewVideo != null) {
+                TextButton(
+                    onClick = onPreviewVideo,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.PlayCircleOutline,
+                        contentDescription = "在线预览视频",
+                        modifier = Modifier.size(18.dp),
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("预览", style = MaterialTheme.typography.labelLarge)
+                }
             }
             if (onSave != null) {
                 IconButton(onClick = onSave, modifier = Modifier.size(36.dp)) {

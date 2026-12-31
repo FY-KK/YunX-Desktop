@@ -1,0 +1,296 @@
+name: 自动同步上游并发布改版 Release
+
+# 功能说明：
+# 1. 每天定时检查上游官方仓库 tidain/YunX-Desktop 是否有新提交/新版本（也支持手动一键触发）；
+# 2. 自动合并上游代码到本仓库 main 分支，完整保留「网盘视频在线预览播放器」等改版功能；
+# 3. 合并后若 version.txt 对应的新版本尚未在本仓库发布 Release（或手动勾选 force_release），
+#    自动在 Windows Runner 上跑单元测试、构建「安装版 .exe」与「免安装便携版 .zip」并发布到本仓库 Releases；
+# 4. 本仓库客户端的 UpdateChecker 已指向 FY-KK/YunX-Desktop，发版后客户端即可自动检测并更新改版！
+# 5. 若极少数情况出现代码合并冲突，会自动在本仓库创建带冲突清单与解决命令的 Issue 提醒处理。
+
+on:
+  schedule:
+    # 每天北京时间 10:00（UTC 02:00）自动检查上游更新
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+    inputs:
+      force_release:
+        description: '强制构建并发布当前版本 Release（即使本版本已发布或上游无更新）'
+        type: boolean
+        default: false
+      skip_sync:
+        description: '跳过上游合并，直接基于当前 main 构建并发布'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: sync-and-release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  UPSTREAM_REPO: tidain/YunX-Desktop
+  FORK_REPO: ${{ github.repository }}
+
+jobs:
+  sync-and-check:
+    name: 同步上游代码并检测版本
+    runs-on: ubuntu-latest
+    outputs:
+      should_release: ${{ steps.check.outputs.should_release }}
+      app_version: ${{ steps.check.outputs.app_version }}
+      tag_name: ${{ steps.check.outputs.tag_name }}
+      is_prerelease: ${{ steps.check.outputs.is_prerelease }}
+      commit_sha: ${{ steps.check.outputs.commit_sha }}
+      synced_upstream: ${{ steps.sync.outputs.synced }}
+    steps:
+      - name: 检出完整历史
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.SYNC_PAT || github.token }}
+
+      - name: 同步上游 tidain/YunX-Desktop
+        id: sync
+        env:
+          GH_TOKEN: ${{ secrets.SYNC_PAT || github.token }}
+          HAS_CUSTOM_PAT: ${{ secrets.SYNC_PAT != '' }}
+          SKIP_SYNC: ${{ inputs.skip_sync == true }}
+        run: |
+          set -euo pipefail
+          echo "synced=false" >> "$GITHUB_OUTPUT"
+
+          if [ "$SKIP_SYNC" = "true" ]; then
+            echo "已跳过上游同步（skip_sync=true）"
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git remote remove upstream 2>/dev/null || true
+          git remote add upstream "https://github.com/${UPSTREAM_REPO}.git"
+          git fetch upstream main --tags
+
+          BEHIND_COUNT=$(git rev-list --count HEAD..upstream/main)
+          echo "上游领先提交数: $BEHIND_COUNT"
+
+          if [ "$BEHIND_COUNT" -eq 0 ]; then
+            echo "当前分支已包含上游最新提交"
+            exit 0
+          fi
+
+          # 尝试自动合并上游最新代码
+          if git merge upstream/main --no-commit --no-ff; then
+            # 保护 1：若未配置带 workflow 权限的 SYNC_PAT，保留本仓库的 .github/workflows 目录，避免 GITHUB_TOKEN 推送被拒
+            if [ "$HAS_CUSTOM_PAT" != "true" ]; then
+              if git diff --cached --name-only | grep -q '^\.github/workflows/'; then
+                echo "检测到上游修改了 .github/workflows/，使用 GITHUB_TOKEN 时保留本仓库工作流文件"
+                git checkout HEAD -- .github/workflows/ || true
+                git add -A .github/workflows/ || true
+              fi
+            fi
+
+            # 保护 2：确保更新源始终指向本改版仓库，防止上游改动覆盖回原版仓库
+            if ! grep -q 'FY-KK/YunX-Desktop' desktop/src/main/kotlin/com/yunx/app/data/update/UpdateChecker.kt; then
+              echo "恢复 UpdateChecker.kt 指向本仓库"
+              git checkout HEAD -- desktop/src/main/kotlin/com/yunx/app/data/update/UpdateChecker.kt
+            fi
+
+            UPSTREAM_SHA=$(git rev-parse --short upstream/main)
+            git commit -m "chore: 自动同步上游 ${UPSTREAM_REPO} (${UPSTREAM_SHA})" || true
+            git push origin HEAD:main
+            echo "synced=true" >> "$GITHUB_OUTPUT"
+            echo "已成功自动合并并推送上游更新 (${UPSTREAM_SHA})"
+          else
+            # 出现代码冲突：收集冲突文件，回滚工作区，并在本仓库开 Issue 提醒处理
+            CONFLICTS=$(git diff --name-only --diff-filter=U || true)
+            git merge --abort || true
+            echo "合并存在冲突，冲突文件如下："
+            echo "$CONFLICTS"
+
+            ISSUE_TITLE="[自动同步] 合并上游 ${UPSTREAM_REPO} 存在冲突，需手动处理"
+            EXISTING=$(gh issue list --repo "$FORK_REPO" --state open --search "$ISSUE_TITLE in:title" --json number --jq '.[0].number // empty')
+
+            BODY=$(cat <<EOF
+          定时工作流在自动同步上游 \`${UPSTREAM_REPO}\` 最新提交时检测到代码合并冲突，已安全中止本次自动合并（当前线上版本不受影响）。
+
+          ### 冲突文件列表
+          \`\`\`text
+          ${CONFLICTS}
+          \`\`\`
+
+          ### 本地快速解决步骤
+          \`\`\`powershell
+          git fetch upstream
+          git merge upstream/main
+          # 解决上述冲突并保留改版功能后：
+          git add .
+          git commit -m "merge: 同步上游最新版本"
+          git push origin main
+          \`\`\`
+
+          推送完成后，到本仓库 **Actions → 自动同步上游并发布改版 Release** 点一次 **Run workflow** 即可自动重新打包并发布新版 \`.exe\`。
+          EOF
+          )
+
+            if [ -n "$EXISTING" ]; then
+              gh issue comment "$EXISTING" --repo "$FORK_REPO" --body "$BODY"
+            else
+              gh issue create --repo "$FORK_REPO" --title "$ISSUE_TITLE" --body "$BODY"
+            fi
+            exit 1
+          fi
+
+      - name: 检查是否需要构建并发布 Release
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.SYNC_PAT || github.token }}
+          FORCE_RELEASE: ${{ inputs.force_release == true }}
+        run: |
+          set -euo pipefail
+          APP_VERSION=$(head -n 1 version.txt | tr -d '\r\n ')
+          SECOND_LINE=$(sed -n '2p' version.txt | tr -d '\r\n ' || true)
+          IS_PRE="false"
+          if echo "$SECOND_LINE" | grep -iqE '^(Beta=1|preview|beta)$'; then
+            IS_PRE="true"
+          fi
+          TAG_NAME="v${APP_VERSION}"
+          COMMIT_SHA=$(git rev-parse HEAD)
+
+          echo "app_version=${APP_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=${IS_PRE}" >> "$GITHUB_OUTPUT"
+          echo "commit_sha=${COMMIT_SHA}" >> "$GITHUB_OUTPUT"
+
+          RELEASE_EXISTS="false"
+          if gh release view "$TAG_NAME" --repo "$FORK_REPO" >/dev/null 2>&1; then
+            RELEASE_EXISTS="true"
+          fi
+
+          if [ "$FORCE_RELEASE" = "true" ] || [ "$RELEASE_EXISTS" = "false" ]; then
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+            echo "需要发布 Release: ${TAG_NAME} (force=${FORCE_RELEASE}, exists=${RELEASE_EXISTS})"
+          else
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+            echo "Release ${TAG_NAME} 已存在且未勾选强制发版，本次跳过 Windows 打包"
+          fi
+
+  build-and-release:
+    name: 构建安装版与便携版并发布 Release
+    needs: sync-and-check
+    if: needs.sync-and-check.outputs.should_release == 'true'
+    runs-on: windows-2022
+    env:
+      YUNX_USE_MIRROR: "false"
+    timeout-minutes: 50
+    steps:
+      - name: 检出已同步代码
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.sync-and-check.outputs.commit_sha }}
+
+      - name: 安装 JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: 缓存 Gradle 依赖
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('gradle/wrapper/gradle-wrapper.properties', 'gradle.properties', '**/*.gradle.kts') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
+      - name: 运行全量单元测试
+        shell: pwsh
+        run: |
+          & "$env:JAVA_HOME\bin\java.exe" -Xmx128m -Dorg.gradle.appname=gradlew -jar gradle\wrapper\gradle-wrapper.jar :desktop:testInProcess --console=plain
+          if ($LASTEXITCODE -ne 0) { throw "单元测试未通过，中止发版！" }
+
+      - name: 构建免安装便携版与单文件安装程序 (.exe)
+        shell: powershell
+        run: .\installer-package.ps1
+
+      - name: 压缩免安装便携版 (.zip)
+        shell: pwsh
+        run: |
+          $ver = "${{ needs.sync-and-check.outputs.app_version }}"
+          $zipName = "YunX-Desktop-portable-$ver.zip"
+          Push-Location .\release
+          try {
+            & 7z a -tzip -mx=5 "..\release\$zipName" "YunX-Desktop" | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "7z 打包便携版失败" }
+          } finally {
+            Pop-Location
+          }
+          Write-Host "便携包已生成: release\$zipName"
+          Get-Item "release\YunX-Desktop-setup-$ver.exe", "release\$zipName" | Select-Object Name, Length
+
+      - name: 生成发布说明并发布 GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ver = "${{ needs.sync-and-check.outputs.app_version }}"
+          $tag = "${{ needs.sync-and-check.outputs.tag_name }}"
+          $isPre = "${{ needs.sync-and-check.outputs.is_prerelease }}" -eq "true"
+          $setupExe = "release\YunX-Desktop-setup-$ver.exe"
+          $portableZip = "release\YunX-Desktop-portable-$ver.zip"
+
+          # 尝试读取上游对应版本的更新说明并拼接改版说明
+          $upstreamNotes = ""
+          try {
+            $relJson = gh api "repos/${{ env.UPSTREAM_REPO }}/releases/tags/$tag" 2>$null | ConvertFrom-Json
+            if ($relJson -and $relJson.body) {
+              $upstreamNotes = $relJson.body
+            }
+          } catch {}
+
+          $header = @"
+          ### 云析桌面版（含网盘视频在线预览改版）$tag
+
+          本版本自动同步自上游 [${{ env.UPSTREAM_REPO }}](https://github.com/${{ env.UPSTREAM_REPO }})，并完整内置**腾讯视频风格网盘视频在线预览播放器**：
+          - 支持全网盘分享视频在线预览、真无边框全屏（自动隐藏悬浮控制栏）
+          - 支持自然剧集排序、右侧方格/列表选集抽屉、自动连播（3 秒倒计时）/单集循环/列表循环
+          - 支持 `0.5x ~ 3.0x` 倍速播放、实时音量、画面比例、断点续播记忆、本地 HTTP Range 代理与全套快捷键
+
+          ---
+
+          "@
+
+          $body = if ($upstreamNotes) {
+            $header + "### 上游原版更新说明`n`n" + $upstreamNotes
+          } else {
+            $header + "基于当前分支自动构建并发布。"
+          }
+
+          $notesFile = Join-Path $env:TEMP "release-notes-$tag.md"
+          [System.IO.File]::WriteAllText($notesFile, $body, (New-Object System.Text.UTF8Encoding($false)))
+
+          $exists = $false
+          gh release view $tag --repo "${{ env.FORK_REPO }}" 2>$null | Out-Null
+          if ($LASTEXITCODE -eq 0) { $exists = $true }
+
+          if ($exists) {
+            Write-Host "Release $tag 已存在，覆盖上传最新安装包与说明..."
+            gh release edit $tag --repo "${{ env.FORK_REPO }}" --notes-file $notesFile
+            gh release upload $tag $setupExe $portableZip --repo "${{ env.FORK_REPO }}" --clobber
+          } else {
+            $args = @("release", "create", $tag, $setupExe, $portableZip,
+              "--repo", "${{ env.FORK_REPO }}",
+              "--title", "YunX-Desktop $tag (在线视频预览改版)",
+              "--notes-file", $notesFile,
+              "--target", "${{ needs.sync-and-check.outputs.commit_sha }}")
+            if ($isPre) { $args += "--prerelease" }
+            & gh @args
+          }
+          if ($LASTEXITCODE -ne 0) { throw "发布 GitHub Release 失败" }
+          Write-Host "[OK] Release $tag 已发布到 ${{ env.FORK_REPO }}"

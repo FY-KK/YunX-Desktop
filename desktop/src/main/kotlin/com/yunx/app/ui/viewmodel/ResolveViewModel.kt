@@ -18,7 +18,11 @@ import com.yunx.app.data.download.DownloadManager
 import com.yunx.app.data.download.DownloadPlatform
 import com.yunx.app.data.download.DownloadSource
 import com.yunx.app.data.network.BaiduConstants
+import com.yunx.app.data.network.BaiduP2pSpec
 import com.yunx.app.data.network.C139Constants
+import com.yunx.app.data.preview.NetdiskResolvedVideoStream
+import com.yunx.app.data.preview.NetdiskVideoCatalog
+import com.yunx.app.data.preview.NetdiskVideoPreviewRequest
 import com.yunx.app.data.network.GitHubApi
 import com.yunx.app.data.network.GitHubCommitDateCache
 import com.yunx.app.data.network.GitHubLinkParser
@@ -146,6 +150,13 @@ class ResolveViewModel(
 
     var downloadLink by mutableStateOf<DownloadLink?>(null)
         private set
+
+    /** 网盘视频在线预览请求：非空时由 MainScreen 根部全窗渲染腾讯视频风格播放器 */
+    var videoPreviewRequest by mutableStateOf<NetdiskVideoPreviewRequest?>(null)
+        private set
+
+    /** 与当前 [downloadLink] 对应的源 [ShareFile]，供「在线预览」从弹窗无缝衔接选集 */
+    private var downloadLinkSourceFile: ShareFile? = null
 
     /**
      * 单文件多源分片（实验性 C2）预取的备选直链（直链 + 该账号凭证）。
@@ -1682,6 +1693,8 @@ class ResolveViewModel(
     fun backToInput() {
         session = null
         downloadLink = null
+        downloadLinkSourceFile = null
+        videoPreviewRequest = null
         currentLink = null
         currentPwd = null
         pathNames = emptyList()
@@ -1806,6 +1819,7 @@ class ResolveViewModel(
                         downloadUrl = url,
                         size = file.fsize
                     )
+                    downloadLinkSourceFile = file
                 } finally {
                     isFetchingDownloadLink = false
                 }
@@ -1814,6 +1828,7 @@ class ResolveViewModel(
         }
         viewModelScope.launch {
             downloadLink = null
+            downloadLinkSourceFile = null
             downloadError = null
             // 新一轮取链：上一次预取的多源直链作废（直链签名有时效，不能跨次复用）
             pendingAltLinks = emptyList()
@@ -1833,7 +1848,10 @@ class ResolveViewModel(
                         return@launch
                     }
                     currentRepo().getGuestShareDownloadLink(s, file)
-                        .onSuccess { downloadLink = it }
+                        .onSuccess {
+                            downloadLink = it
+                            downloadLinkSourceFile = file
+                        }
                         .onFailure { downloadError = it.message ?: "获取下载链接失败" }
                     return@launch
                 }
@@ -1847,6 +1865,7 @@ class ResolveViewModel(
                 resolveShareLink(currentRepo(), s, file, quarkCred)
                     .onSuccess { link ->
                         downloadLink = link
+                        downloadLinkSourceFile = file
                         // 单文件多源分片（实验性 C2）：同一时刻再用其他账号各取一条直链，
                         // 下载时由内置分片下载器按分片轮流使用（见 DownloadManager 的「多源分片」）
                         pendingAltLinks = fetchAltLinks(file, quarkCred)
@@ -1861,6 +1880,7 @@ class ResolveViewModel(
     fun dismissDownloadDialog() {
         val link = downloadLink
         downloadLink = null
+        downloadLinkSourceFile = null
         // 弹窗没开始下载就关掉：预取的多源直链一并作废（下次取链会重新预取，避免用到过期直链）
         pendingAltLinks = emptyList()
         pendingSaveDir = ""
@@ -1873,6 +1893,285 @@ class ResolveViewModel(
                 }
             }
         }
+    }
+
+    // ---------- 网盘视频在线预览（腾讯视频风格连播播放器） ----------
+
+    /** 从分享文件列表直接打开在线视频播放器，并将同目录全部视频按自然剧集顺序加入连播列表 */
+    fun openVideoPreview(targetFile: ShareFile, currentFiles: List<ShareFile>) {
+        val playlist = NetdiskVideoCatalog.buildPlaylist(currentFiles)
+            .ifEmpty { listOf(targetFile) }
+        val index = playlist.indexOfFirst { it.fid == targetFile.fid }.takeIf { it >= 0 } ?: 0
+        val title = pathNames.lastOrNull()?.takeIf { it.isNotBlank() }
+            ?: session?.title?.takeIf { it.isNotBlank() }
+            ?: "网盘视频"
+        videoPreviewRequest = NetdiskVideoPreviewRequest(
+            shareId = session?.shareId.orEmpty().ifBlank { currentLink.orEmpty() },
+            folderTitle = title,
+            platformName = platformName(),
+            playlist = playlist,
+            initialIndex = index
+        )
+    }
+
+    /**
+     * 从下载直链弹窗直接进入在线预览：接管已取好的 [link]（及其临时转存目录清理所有权），
+     * 避免二次取链与重复转存。
+     */
+    fun openVideoPreviewFromDialog(link: DownloadLink) {
+        val sourceFile = downloadLinkSourceFile ?: ShareFile(
+            fid = link.fid,
+            fname = link.filename,
+            fsize = link.size,
+            isdir = false,
+            pdirFid = "",
+            fidToken = ""
+        )
+        // 接管所有权后清空弹窗状态（不在此清理 cleanupDirFid，由播放器销毁或切集时负责清理）
+        downloadLink = null
+        downloadLinkSourceFile = null
+        pendingAltLinks = emptyList()
+        pendingSaveDir = ""
+
+        val currentFiles = (uiState as? ResolveUiState.Detail)?.files.orEmpty()
+        val playlist = NetdiskVideoCatalog.buildPlaylist(currentFiles)
+            .ifEmpty { listOf(sourceFile) }
+        val index = playlist.indexOfFirst { it.fid == sourceFile.fid }.takeIf { it >= 0 } ?: 0
+        val title = pathNames.lastOrNull()?.takeIf { it.isNotBlank() }
+            ?: session?.title?.takeIf { it.isNotBlank() }
+            ?: "网盘视频"
+
+        viewModelScope.launch {
+            val streamResult = runCatching {
+                val credential = currentCredential().orEmpty()
+                buildResolvedVideoStream(sourceFile, link, credential)
+            }
+            val preResolved = streamResult.getOrNull()
+            if (preResolved == null && link.cleanupDirFid != null) {
+                val cred = currentCredential().orEmpty()
+                if (cred.isNotBlank()) {
+                    runCatching { currentRepo().cleanupTempDir(link.cleanupDirFid, cred) }
+                }
+            }
+            videoPreviewRequest = NetdiskVideoPreviewRequest(
+                shareId = session?.shareId.orEmpty().ifBlank { currentLink.orEmpty() },
+                folderTitle = title,
+                platformName = platformName(),
+                playlist = playlist,
+                initialIndex = index,
+                preResolvedFid = preResolved?.file?.fid,
+                preResolvedStream = preResolved
+            )
+        }
+    }
+
+    fun dismissVideoPreview() {
+        videoPreviewRequest = null
+    }
+
+    /**
+     * 为在线播放器解析指定视频文件的可播放直链与请求头（供切换选集 / 过期自动续签使用）。
+     * 兼容全部 10 个网盘平台与 GitHub；百度开启 P2P 模式时自动提取明文 CDN 地址用于流式播放。
+     */
+    suspend fun resolveVideoStream(file: ShareFile): Result<NetdiskResolvedVideoStream> = runCatching {
+        if (currentPlatform == SharePlatform.GITHUB) {
+            val rawUrl = githubUrlForFid(file.fid)
+                ?: throw IllegalStateException("无法获取该视频的直链")
+            val prefix = mirrorPrefixProvider()
+            val effectiveUrl = if (rawUrl.startsWith("https://api.github.com/")) {
+                rawUrl
+            } else {
+                UpdateChecker.mirrorUrl(rawUrl, prefix)
+            }
+            return@runCatching NetdiskResolvedVideoStream(
+                file = file,
+                url = effectiveUrl,
+                headers = emptyMap(),
+                isHls = NetdiskVideoCatalog.extensionOf(file.fname) == "m3u8",
+                size = file.fsize
+            )
+        }
+
+        val s = session ?: throw IllegalStateException("分享会话已失效，请重新解析")
+        val credential = currentCredential().orEmpty()
+        if (credential.isBlank()) {
+            if (!supportsGuestDownload()) {
+                throw IllegalStateException("在线预览需要先登录${platformName()}（未登录仅能浏览文件列表）")
+            }
+            val link = currentRepo().getGuestShareDownloadLink(s, file).getOrThrow()
+            return@runCatching buildResolvedVideoStream(file, link, "")
+        }
+
+        val effectiveCred = when (currentPlatform) {
+            SharePlatform.QUARK -> accountRepository.getFreshCookie() ?: credential
+            SharePlatform.UC -> ucAccountRepository.getFreshCookie() ?: credential
+            else -> credential
+        }
+        val link = resolveShareLink(currentRepo(), s, file, effectiveCred).getOrThrow()
+        buildResolvedVideoStream(file, link, effectiveCred)
+    }
+
+    /** 在播放器内一键将当前正在观看的视频加入后台高速下载队列（不打断播放） */
+    fun downloadVideoInBackground(file: ShareFile) {
+        viewModelScope.launch {
+            runCatching {
+                if (currentPlatform == SharePlatform.GITHUB) {
+                    val rawUrl = githubUrlForFid(file.fid) ?: throw IllegalStateException("无法获取下载链接")
+                    val prefix = mirrorPrefixProvider()
+                    downloadManager.enqueue(
+                        url = if (rawUrl.startsWith("https://api.github.com/")) rawUrl else UpdateChecker.mirrorUrl(rawUrl, prefix),
+                        fileName = file.fname,
+                        size = file.fsize,
+                        platform = DownloadPlatform.GITHUB,
+                        fallbackUrl = rawUrl
+                    )
+                    SnackbarController.show("已加入后台下载：${file.fname}")
+                    return@launch
+                }
+                val s = session ?: throw IllegalStateException("请先解析分享")
+                val credential = currentCredential().orEmpty()
+                if (credential.isBlank()) {
+                    if (!supportsGuestDownload()) {
+                        throw IllegalStateException("下载需要先登录${platformName()}")
+                    }
+                    val link = currentRepo().getGuestShareDownloadLink(s, file).getOrThrow()
+                    enqueueDownload(link, "", fileName = file.fname)
+                } else {
+                    val effectiveCred = when (currentPlatform) {
+                        SharePlatform.QUARK -> accountRepository.getFreshCookie() ?: credential
+                        SharePlatform.UC -> ucAccountRepository.getFreshCookie() ?: credential
+                        else -> credential
+                    }
+                    val link = resolveShareLink(currentRepo(), s, file, effectiveCred).getOrThrow()
+                    enqueueDownload(link, effectiveCred, fileName = file.fname)
+                }
+                SnackbarController.show("已加入后台下载：${file.fname}")
+            }.onFailure { e ->
+                SnackbarController.show("加入下载失败：${e.message ?: "未知错误"}")
+            }
+        }
+    }
+
+    /** 按当前平台构造下载与在线预览共用的最终 URL 与 HTTP 请求头 */
+    private suspend fun buildPlatformUrlAndHeaders(
+        link: DownloadLink,
+        credential: String
+    ): Pair<String, Map<String, String>> {
+        val isUC = currentPlatform == SharePlatform.UC
+        val isXunlei = currentPlatform == SharePlatform.XUNLEI
+        val isBaidu = currentPlatform == SharePlatform.BAIDU
+        val isC139 = currentPlatform == SharePlatform.C139
+        val isPan123 = currentPlatform == SharePlatform.PAN123
+        val isPan115 = currentPlatform == SharePlatform.PAN115
+        val isGuangYa = currentPlatform == SharePlatform.GUANGYA
+        val isILanzou = currentPlatform == SharePlatform.ILANZOU
+        val isLanzou = currentPlatform == SharePlatform.LANZOU
+        val isQuark = currentPlatform == SharePlatform.QUARK
+
+        val guestCookie = link.guestCookie
+        val isGuestLink = guestCookie.isNotBlank()
+        val effectiveCredential = if (isGuestLink) {
+            guestCookie
+        } else {
+            when (currentPlatform) {
+                SharePlatform.QUARK -> accountRepository.refreshIfPrimary(credential)
+                SharePlatform.UC -> ucAccountRepository.refreshIfPrimary(credential)
+                else -> credential
+            }
+        }
+        val headers = when {
+            isXunlei -> mapOf("User-Agent" to XunleiConstants.APP_UA)
+            isBaidu -> mapOf(
+                "Cookie" to credential,
+                "User-Agent" to BaiduConstants.UA_P2SP
+            )
+            isC139 -> mapOf("User-Agent" to C139Constants.PC_UA)
+            isPan115 -> mapOf(
+                "Cookie" to Pan115Constants.mergeCookies(effectiveCredential, guestCookie),
+                "User-Agent" to Pan115Constants.CLIENT_UA,
+                "Referer" to Pan115Constants.DOWNLOAD_REFERER
+            )
+            isPan123 -> mapOf(
+                "User-Agent" to Pan123Constants.WEB_UA,
+                "Referer" to Pan123Constants.DOWNLOAD_REFERER
+            )
+            isGuangYa -> mapOf(
+                "User-Agent" to GuangYaConstants.WEB_UA,
+                "Referer" to GuangYaConstants.DOWNLOAD_REFERER
+            )
+            isILanzou -> mapOf(
+                "User-Agent" to ILanzouConstants.WEB_UA,
+                "Referer" to ILanzouConstants.DOWNLOAD_REFERER,
+                "Origin" to ILanzouConstants.DOWNLOAD_ORIGIN
+            )
+            isLanzou -> {
+                val lanzouOrigin = runCatching { java.net.URI(link.downloadUrl) }.getOrNull()
+                    ?.let { "${it.scheme}://${it.host}" } ?: "https://pan.lanzoui.com"
+                mapOf(
+                    "User-Agent" to LanzouConstants.WEB_UA,
+                    "Referer" to "$lanzouOrigin/",
+                    "Cookie" to LanzouConstants.DOWN_IP_COOKIE
+                )
+            }
+            isUC -> if (isGuestLink) mapOf(
+                "Cookie" to guestCookie,
+                "User-Agent" to UCConstants.GUEST_UA,
+                "Sec-Ch-Ua" to UCConstants.GUEST_SEC_CH_UA,
+                "Referer" to UCConstants.DOWNLOAD_REFERER,
+                "Origin" to UCConstants.WEB_ORIGIN
+            ) else mapOf(
+                "Cookie" to effectiveCredential,
+                "User-Agent" to UCConstants.USER_AGENT,
+                "Referer" to UCConstants.DOWNLOAD_REFERER,
+                "Origin" to UCConstants.WEB_ORIGIN
+            )
+            else -> if (isGuestLink) mapOf(
+                "Cookie" to guestCookie,
+                "User-Agent" to QuarkConstants.API_USER_AGENT,
+                "Referer" to QuarkConstants.DOWNLOAD_REFERER
+            ) else mapOf(
+                "Cookie" to effectiveCredential,
+                "User-Agent" to QuarkConstants.API_USER_AGENT,
+                "Referer" to QuarkConstants.DOWNLOAD_REFERER
+            )
+        }
+        val effectiveUrl = if (isQuark) {
+            QuarkCdn.fastest(link.downloadUrl, if (isGuestLink) guestCookie else effectiveCredential)
+        } else {
+            link.downloadUrl
+        }
+        return effectiveUrl to headers
+    }
+
+    private suspend fun buildResolvedVideoStream(
+        file: ShareFile,
+        link: DownloadLink,
+        credential: String
+    ): NetdiskResolvedVideoStream {
+        val (rawUrl, headers) = buildPlatformUrlAndHeaders(link, credential)
+        // 百度开启 P2P 模式时，DownloadLink.downloadUrl 为 baidu-p2p:// 快照；在线播放自动提取其中的明文 CDN 链接
+        val playableUrl = if (BaiduP2pSpec.isP2p(rawUrl)) {
+            BaiduP2pSpec.decode(rawUrl)?.cdnUrls?.firstOrNull()
+                ?: throw IllegalStateException("百度 P2P 快照未携带可用明文 CDN 链接，请在设置中将百度下载方式切回 CDN 后重试")
+        } else {
+            rawUrl
+        }
+        val cleanupRepo = currentRepo()
+        val dirFid = link.cleanupDirFid
+        val cleanupAction: (suspend () -> Unit)? = if (dirFid != null && credential.isNotBlank()) {
+            { cleanupRepo.cleanupTempDir(dirFid, credential) }
+        } else {
+            null
+        }
+        val isHls = link.isHls || NetdiskVideoCatalog.extensionOf(file.fname) == "m3u8"
+        return NetdiskResolvedVideoStream(
+            file = file,
+            url = playableUrl,
+            headers = headers,
+            isHls = isHls,
+            size = link.size.takeIf { it > 0L } ?: file.fsize,
+            cleanupAction = cleanupAction
+        )
     }
 
     /**
@@ -1891,130 +2190,27 @@ class ResolveViewModel(
         /** 任务级保存目录（空串 = 跟随全局设置） */
         saveDir: String = ""
     ) {
-        val isUC = currentPlatform == SharePlatform.UC
-        val isXunlei = currentPlatform == SharePlatform.XUNLEI
-        val isBaidu = currentPlatform == SharePlatform.BAIDU
-        val isC139 = currentPlatform == SharePlatform.C139
-        val isPan123 = currentPlatform == SharePlatform.PAN123
-        val isPan115 = currentPlatform == SharePlatform.PAN115
-        val isGuangYa = currentPlatform == SharePlatform.GUANGYA
-        val isILanzou = currentPlatform == SharePlatform.ILANZOU
-        val isLanzou = currentPlatform == SharePlatform.LANZOU
         val isQuark = currentPlatform == SharePlatform.QUARK
         // 下载来源平台：按平台应用下载线程数设置
-        val platform = when {
-            isXunlei -> DownloadPlatform.XUNLEI
-            isUC -> DownloadPlatform.UC
-            isBaidu -> DownloadPlatform.BAIDU
-            isC139 -> DownloadPlatform.C139
-            isPan123 -> DownloadPlatform.PAN123
-            isPan115 -> DownloadPlatform.PAN115
-            isGuangYa -> DownloadPlatform.GUANGYA
-            isILanzou -> DownloadPlatform.ILANZOU
-            isLanzou -> DownloadPlatform.LANZOU
+        val platform = when (currentPlatform) {
+            SharePlatform.XUNLEI -> DownloadPlatform.XUNLEI
+            SharePlatform.UC -> DownloadPlatform.UC
+            SharePlatform.BAIDU -> DownloadPlatform.BAIDU
+            SharePlatform.C139 -> DownloadPlatform.C139
+            SharePlatform.PAN123 -> DownloadPlatform.PAN123
+            SharePlatform.PAN115 -> DownloadPlatform.PAN115
+            SharePlatform.GUANGYA -> DownloadPlatform.GUANGYA
+            SharePlatform.ILANZOU -> DownloadPlatform.ILANZOU
+            SharePlatform.LANZOU -> DownloadPlatform.LANZOU
             else -> DownloadPlatform.QUARK
         }
-        // 【关键修复】夸克/UC 共用 __puus：取链与下载必须用同一份已刷新 Cookie（AlistGo/alist#830 类缺陷）
-        // refreshIfPrimary 只在「传进来的就是主账号那一份」时才刷新，所以主账号路径与原来的
-        // getFreshCookie 完全一致；多账号下载轮换到非主账号时保留它自己的 Cookie ——
-        // 换成主账号的会让直链与身份配成两个账号，CDN 直接 412/403。
-        // 游客直链（夸克/UC 小文件）：只有服务端随取链响应下发的游客态 __pugs，没有登录 Cookie。
-        // 夸克缺它 CDN 直接 412；UC 缺它 CDN 403（RequestDeniedByCallback: require login）
-        val guestCookie = link.guestCookie
-        val isGuestLink = guestCookie.isNotBlank()
-        val effectiveCredential = if (isGuestLink) {
-            guestCookie
-        } else {
-            when (currentPlatform) {
-                SharePlatform.QUARK -> accountRepository.refreshIfPrimary(credential)
-                SharePlatform.UC -> ucAccountRepository.refreshIfPrimary(credential)
-                else -> credential
-            }
-        }
-        // 迅雷直链 URL 自带签名，无需 Cookie；夸克/UC/百度需 Cookie + UA；139 直链为 CDN 签名地址；123 直链需 Referer
-        val headers = when {
-            isXunlei -> mapOf("User-Agent" to XunleiConstants.APP_UA) // 迅雷直链必须用官方 app UA，浏览器 UA 会触发 CDN 降级（200整文件）
-            isBaidu -> mapOf(
-                "Cookie" to credential,
-                "User-Agent" to BaiduConstants.UA_P2SP
-            )
-            isC139 -> mapOf("User-Agent" to C139Constants.PC_UA)
-            // 115：CDN 同时校验登录 Cookie 与取链响应下发的 900 秒 CDN Cookie，
-            // 缺任一直接 403 no cookie value，因此两份 Cookie 拼接后一起发；
-            // UA 必须是客户端串（与取链一致），浏览器 UA 会被判「网页端」拒发大文件直链
-            isPan115 -> mapOf(
-                "Cookie" to Pan115Constants.mergeCookies(effectiveCredential, guestCookie),
-                "User-Agent" to Pan115Constants.CLIENT_UA,
-                "Referer" to Pan115Constants.DOWNLOAD_REFERER
-            )
-            // 123 分享/个人盘直链为 CDN 签名地址，下载必须带 Referer（文档 §5.3.1）
-            isPan123 -> mapOf(
-                "User-Agent" to Pan123Constants.WEB_UA,
-                "Referer" to Pan123Constants.DOWNLOAD_REFERER
-            )
-            // 光鸭直链为签名 CDN 地址，下载带 UA + Referer，且不携带 Authorization/Cookie
-            isGuangYa -> mapOf(
-                "User-Agent" to GuangYaConstants.WEB_UA,
-                "Referer" to GuangYaConstants.DOWNLOAD_REFERER
-            )
-            // 蓝奏优享直链为 CDN 地址，下载带 UA + Referer + Origin，不带 Cookie
-            isILanzou -> mapOf(
-                "User-Agent" to ILanzouConstants.WEB_UA,
-                "Referer" to ILanzouConstants.DOWNLOAD_REFERER,
-                "Origin" to ILanzouConstants.DOWNLOAD_ORIGIN
-            )
-            // 蓝奏云下载节点要求 Referer 为节点 origin，并注入 down_ip=1 Cookie
-            isLanzou -> {
-                val lanzouOrigin = runCatching { java.net.URI(link.downloadUrl) }.getOrNull()
-                    ?.let { "${it.scheme}://${it.host}" } ?: "https://pan.lanzoui.com"
-                mapOf(
-                    "User-Agent" to LanzouConstants.WEB_UA,
-                    "Referer" to "$lanzouOrigin/",
-                    "Cookie" to LanzouConstants.DOWN_IP_COOKIE
-                )
-            }
-            // UC：OSS 直链按 Referer 档位限速（缺 Referer 被 Callback 限到 ~100 KB/s），
-            // 补官方 Web 客户端同款 Referer/Origin 即满速
-            isUC -> if (isGuestLink) mapOf(
-                // 游客链路换 uc-cloud-drive 客户端 UA + Sec-Ch-Ua（游客请求同款头），Referer 仍不可少
-                "Cookie" to guestCookie,
-                "User-Agent" to UCConstants.GUEST_UA,
-                "Sec-Ch-Ua" to UCConstants.GUEST_SEC_CH_UA,
-                "Referer" to UCConstants.DOWNLOAD_REFERER,
-                "Origin" to UCConstants.WEB_ORIGIN
-            ) else mapOf(
-                "Cookie" to credential,
-                "User-Agent" to UCConstants.USER_AGENT,
-                "Referer" to UCConstants.DOWNLOAD_REFERER,
-                "Origin" to UCConstants.WEB_ORIGIN
-            )
-            // 夸克：防盗链需固定 Referer（对齐 AList quark_uc）
-            else -> if (isGuestLink) mapOf(
-                "Cookie" to guestCookie,
-                "User-Agent" to QuarkConstants.API_USER_AGENT,
-                "Referer" to QuarkConstants.DOWNLOAD_REFERER
-            ) else mapOf(
-                "Cookie" to effectiveCredential,
-                "User-Agent" to QuarkConstants.API_USER_AGENT,
-                "Referer" to QuarkConstants.DOWNLOAD_REFERER
-            )
-        }
-        // 夸克直链：原样使用（关闭节点改写/探测，避免消耗直链额度与节点签名 412）
-        val effectiveUrl = if (isQuark) {
-            QuarkCdn.fastest(link.downloadUrl, if (isGuestLink) guestCookie else effectiveCredential)
-        } else {
-            link.downloadUrl
-        }
+        val (effectiveUrl, headers) = buildPlatformUrlAndHeaders(link, credential)
         // 入队前先记住「哪个平台的仓库 + 哪份凭证」：下载完成时用户可能已经切到别的分享页
         val cleanupRepo = currentRepo()
         val cleanupCredential = credential
         // 单文件多源分片（实验性 C2）：备选源 = 其他账号的直链 + 「主源那一套请求头、只换 Cookie」。
-        // ★ 当前支持的平台（夸克 / UC / 迅雷 / 百度）下载请求头差异都只有 Cookie 一项
-        //   （迅雷直链头里根本没有 Cookie，直链自带签名），所以这里沿用主源头再换 Cookie 即可；
-        //   将来若给 115（双 Cookie）之类开多源，必须重新评估这一处。
         val altSources = altLinks.map { (altLink, altCred) ->
             val url = if (isQuark) {
-                // 夸克每条备选直链同样做一次 CDN 节点优选（原样直链容易 412）
                 QuarkCdn.fastest(altLink.downloadUrl, altCred)
             } else {
                 altLink.downloadUrl

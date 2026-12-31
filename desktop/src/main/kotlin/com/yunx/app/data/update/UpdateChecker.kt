@@ -10,18 +10,20 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * GitHub Release 更新检测。
- * 正式版通道（默认）：GET https://api.github.com/repos/tidain/YunX-Desktop/releases/latest
+ * GitHub Release 更新检测（指向个人维护的改版仓库 FY-KK/YunX-Desktop，避免误更新原版覆盖在线视频预览功能）。
+ * 正式版通道（默认）：GET https://api.github.com/repos/FY-KK/YunX-Desktop/releases/latest
  * 预发布通道（设置页开启「接受预发布版更新」后）：GET .../releases
  */
 object UpdateChecker {
 
+    internal const val UPDATE_REPO = "FY-KK/YunX-Desktop"
+
     private const val RELEASES_LATEST_URL =
-        "https://api.github.com/repos/tidain/YunX-Desktop/releases/latest"
+        "https://api.github.com/repos/$UPDATE_REPO/releases/latest"
 
     /** Release 列表（按发布时间倒序，含 Pre-release）：开启「接受预发布版更新」时用它取最新一条 */
     private const val RELEASES_LIST_URL =
-        "https://api.github.com/repos/tidain/YunX-Desktop/releases"
+        "https://api.github.com/repos/$UPDATE_REPO/releases"
 
     private const val TAG = "YunX-Update"
 

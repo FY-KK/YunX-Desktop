@@ -10,7 +10,7 @@
 | --- | --- |
 | JDK 17 | 缺失时 `jdk-setup.ps1` 自动下载便携版 |
 | Gradle | 由 wrapper 自动拉取，无需手动安装 |
-| **C++ 编译器** | 托盘菜单配色桥接层 `native/darkmode.cpp` 需编译为 `darkmode.dll`：优先 `cl.exe`（Visual Studio 2019/2022，勾选「使用 C++ 的桌面开发」工作负载），否则回退 `g++`（MinGW） |
+| **C++ 编译器** | 托盘菜单配色桥接层 `native/darkmode.cpp` 需编译为 `darkmode.dll`：优先自动探测本机 `cl.exe`（动态扫描全部 Visual Studio 版本目录，兼容 VS 2019 / 2022 / 18 及后续版本，需勾选「使用 C++ 的桌面开发」工作负载），否则回退 `g++`（MinGW） |
 | Inno Setup 6 | 仅打安装包需要；缺失时脚本自动下载并静默安装 |
 
 **缺 C++ 编译器时**：`run` / `package` / `installer` 会在编译 `darkmode.dll` 这一步失败；

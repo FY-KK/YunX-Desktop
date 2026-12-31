@@ -123,6 +123,7 @@ import com.yunx.app.ui.clipboard.ClipboardLinkDetector
 import com.yunx.app.ui.clipboard.ClipboardLinkPopup
 import com.yunx.app.ui.components.BrowserHookController
 import com.yunx.app.ui.components.FadeAlertDialog
+import com.yunx.app.ui.components.NetdiskVideoPlayerOverlay
 import com.yunx.app.ui.components.OverlayDialogHost
 import com.yunx.app.ui.login.BaiduLoginScreen
 import com.yunx.app.ui.login.C139LoginScreen
@@ -1341,6 +1342,16 @@ fun MainScreen(
                 onRestartApp = onExitApplication
             )
         }
+
+        // 网盘解析视频在线播放器（腾讯视频风格全窗影院覆盖层：全屏 / 连播 / 倍速 / 选集抽屉 / 断点续播）
+        // 放在导航栏与顶栏之上的根部层级，保证窗口态与全屏态均可完全铺满、无侧栏遮挡；
+        // 位于 OverlayDialogHost / EngineInstallPromptHost 之前，使退出确认与 FFmpeg 下载弹窗仍可弹在播放器之上。
+        NetdiskVideoPlayerOverlay(
+            request = resolveViewModel.videoPreviewRequest,
+            onResolveStream = { file -> resolveViewModel.resolveVideoStream(file) },
+            onDownloadFile = { file -> resolveViewModel.downloadVideoInBackground(file) },
+            onDismiss = { resolveViewModel.dismissVideoPreview() }
+        )
 
         // 全局弹窗覆盖层（FadeAlertDialog）：窗口内直接绘制，零原生窗口开销。
         // 放在根部最后 → 绘制在所有内容（含全屏覆盖层）之上。

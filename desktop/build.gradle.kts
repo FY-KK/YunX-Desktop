@@ -189,7 +189,11 @@ tasks.register<JavaExec>("testInProcess") {
         "com.yunx.app.data.network.GitHubDeviceAuthTest",
         "com.yunx.app.data.network.GitHubPrivateAccessTest",
         "com.yunx.app.data.network.LanzouJsVarTest",
-        "com.yunx.app.util.FilePreferencesTest"
+        "com.yunx.app.util.FilePreferencesTest",
+        "com.yunx.app.data.preview.NetdiskVideoCatalogTest",
+        "com.yunx.app.data.preview.FfplayPlaybackMathTest",
+        "com.yunx.app.data.preview.VideoPlaybackHistoryTest",
+        "com.yunx.app.data.preview.NetdiskStreamProxyTest"
     )
 }
 
@@ -200,20 +204,23 @@ val darkModeSrc = File(nativeSrcDir, "darkmode.cpp")
 val darkModeOut = File(nativeOutDir, "darkmode.dll")
 
 // 定位 MSVC 的 vcvars64.bat（cl 直接调会找不到 windows.h / CRT 库，必须先 call 它）
+// 动态扫描全部 Visual Studio 版本目录（含 VS 2019/2022/18(2026) 及未来版本），优先最新版本
 fun findMsvcVcvars(): File? {
-    val roots = listOf(
-        "C:/Program Files/Microsoft Visual Studio/2022",
-        "C:/Program Files (x86)/Microsoft Visual Studio/2022",
-        "C:/Program Files/Microsoft Visual Studio/2019",
-        "C:/Program Files (x86)/Microsoft Visual Studio/2019"
+    val vsBases = listOf(
+        "C:/Program Files/Microsoft Visual Studio",
+        "C:/Program Files (x86)/Microsoft Visual Studio"
     )
-    for (root in roots) {
-        val f = File(root)
-        if (!f.isDirectory) continue
-        val editions = f.listFiles() ?: continue
-        for (ed in editions) {
-            val bat = File(ed, "VC/Auxiliary/Build/vcvars64.bat")
-            if (bat.isFile) return bat
+    for (base in vsBases) {
+        val baseDir = File(base)
+        if (!baseDir.isDirectory) continue
+        val versions = baseDir.listFiles()?.filter { it.isDirectory }
+            ?.sortedByDescending { it.name } ?: continue
+        for (ver in versions) {
+            val editions = ver.listFiles()?.filter { it.isDirectory } ?: continue
+            for (ed in editions) {
+                val bat = File(ed, "VC/Auxiliary/Build/vcvars64.bat")
+                if (bat.isFile) return bat
+            }
         }
     }
     return null
@@ -246,7 +253,9 @@ val compileDarkMode by tasks.registering(Exec::class) {
 
 // 开发运行（:desktop:run）时把 DLL 目录并入 java.library.path，并保留 JDK bin（jawt 等原生库）
 tasks.withType<JavaExec> {
-    dependsOn(compileDarkMode)
+    if (name != "testInProcess") {
+        dependsOn(compileDarkMode)
+    }
     val jvmBin = File(System.getProperty("java.home"), "bin").absolutePath
     systemProperty("java.library.path", "${nativeOutDir.absolutePath};$jvmBin")
 }

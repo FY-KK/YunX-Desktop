@@ -499,7 +499,13 @@ object FfplayManager {
         url: String,
         headers: Map<String, String>,
         title: String,
-        startMs: Long = 0L
+        startMs: Long = 0L,
+        rate: Double = 1.0,
+        volumePercent: Int = 100,
+        aspectMode: VideoAspectMode = VideoAspectMode.FIT,
+        viewportWidth: Int = 0,
+        viewportHeight: Int = 0,
+        skipHeaders: Boolean = false
     ): List<String> {
         val cmd = mutableListOf(
             exe.absolutePath,
@@ -507,6 +513,7 @@ object FfplayManager {
             "-loglevel", "info",
             "-stats",
             "-autoexit",
+            "-volume", volumePercent.coerceIn(0, 100).toString(),
             "-window_title", title.ifBlank { "云析 预览" }
         )
         // ffplay 的窗口是「首帧解码后才创建」的，创建时默认落在屏幕中间，
@@ -522,28 +529,46 @@ object FfplayManager {
             cmd += "-ss"
             cmd += String.format(Locale.US, "%.3f", startMs / 1000.0)
         }
-        val lookup = { key: String ->
-            headers.entries.firstOrNull { it.key.equals(key, ignoreCase = true) }?.value
+        FfplayPlaybackMath.buildVideoFilter(rate, aspectMode, viewportWidth, viewportHeight)?.let { vf ->
+            cmd += "-vf"
+            cmd += vf
         }
-        cmd += "-user_agent"
-        cmd += lookup("User-Agent") ?: DEFAULT_UA
-        lookup("Referer")?.takeIf { it.isNotBlank() }?.let {
-            cmd += "-referer"
-            cmd += it
+        FfplayPlaybackMath.buildAudioFilter(rate)?.let { af ->
+            cmd += "-af"
+            cmd += af
         }
-        lookup("Cookie")?.takeIf { it.isNotBlank() }?.let {
-            cmd += "-cookies"
-            cmd += it
+        if (url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true)) {
+            cmd += "-reconnect"
+            cmd += "1"
+            cmd += "-reconnect_streamed"
+            cmd += "1"
+            cmd += "-reconnect_delay_max"
+            cmd += "3"
         }
-        // 其余自定义头（如 Origin）走 -headers，多行用 \r\n 分隔；
-        // ProcessBuilder 不经 shell，转义字符可原样传递。
-        val rest = headers.filterKeys {
-            !it.equals("User-Agent", true) && !it.equals("Referer", true) &&
-                !it.equals("Cookie", true) && !it.equals("Range", true)
-        }
-        if (rest.isNotEmpty()) {
-            cmd += "-headers"
-            cmd += rest.entries.joinToString("\r\n") { "${it.key}: ${it.value}" }
+        if (!skipHeaders) {
+            val lookup = { key: String ->
+                headers.entries.firstOrNull { it.key.equals(key, ignoreCase = true) }?.value
+            }
+            cmd += "-user_agent"
+            cmd += lookup("User-Agent") ?: DEFAULT_UA
+            lookup("Referer")?.takeIf { it.isNotBlank() }?.let {
+                cmd += "-referer"
+                cmd += it
+            }
+            lookup("Cookie")?.takeIf { it.isNotBlank() }?.let {
+                cmd += "-cookies"
+                cmd += it
+            }
+            // 其余自定义头（如 Origin）走 -headers，多行用 \r\n 分隔；
+            // ProcessBuilder 不经 shell，转义字符可原样传递。
+            val rest = headers.filterKeys {
+                !it.equals("User-Agent", true) && !it.equals("Referer", true) &&
+                    !it.equals("Cookie", true) && !it.equals("Range", true)
+            }
+            if (rest.isNotEmpty()) {
+                cmd += "-headers"
+                cmd += rest.entries.joinToString("\r\n") { "${it.key}: ${it.value}" }
+            }
         }
         cmd += url
         return cmd

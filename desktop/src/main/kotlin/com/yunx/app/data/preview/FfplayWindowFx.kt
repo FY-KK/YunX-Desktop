@@ -45,10 +45,16 @@ internal object FfplayWindowFx {
             flags: Int
         ): Boolean
         fun ShowWindow(hwnd: WinDef.HWND, cmd: Int): Boolean
+        fun EnableWindow(hwnd: WinDef.HWND, enable: Boolean): Boolean
+        fun InvalidateRect(hwnd: WinDef.HWND, rect: WinDef.RECT?, erase: Boolean): Boolean
+        fun UpdateWindow(hwnd: WinDef.HWND): Boolean
         fun PostMessageW(hwnd: WinDef.HWND, msg: Int, wParam: Long, lParam: Long): Boolean
         fun MapVirtualKeyW(code: Int, mapType: Int): Int
         fun GetWindowRect(hwnd: WinDef.HWND, rect: WinDef.RECT): Boolean
         fun GetClientRect(hwnd: WinDef.HWND, rect: WinDef.RECT): Boolean
+        fun GetCursorPos(pt: WinDef.POINT): Boolean
+        fun MonitorFromWindow(hwnd: WinDef.HWND, flags: Int): Pointer?
+        fun GetMonitorInfoW(hMonitor: Pointer, lpmi: Pointer): Boolean
         fun GetDC(hwnd: WinDef.HWND): Pointer?
         fun ReleaseDC(hwnd: WinDef.HWND, hdc: Pointer?): Int
         fun PrintWindow(hwnd: WinDef.HWND, hdc: Pointer?, flags: Int): Boolean
@@ -114,12 +120,16 @@ internal object FfplayWindowFx {
 
     private const val WS_CHILD = 0x40000000
     private const val WS_VISIBLE = 0x10000000
+    private const val WS_CLIPSIBLINGS = 0x04000000
+    private const val WS_CLIPCHILDREN = 0x02000000
     private const val WS_POPUP = 0x80000000.toInt()
     private const val WS_CAPTION = 0x00C00000
     private const val WS_THICKFRAME = 0x00040000
     private const val WS_MINIMIZEBOX = 0x00020000
     private const val WS_MAXIMIZEBOX = 0x00010000
     private const val WS_SYSMENU = 0x00080000
+
+    private const val MONITOR_DEFAULTTONEAREST = 2
 
     private const val WS_EX_APPWINDOW = 0x00040000
     private const val WS_EX_TOOLWINDOW = 0x00000080
@@ -205,10 +215,36 @@ internal object FfplayWindowFx {
         return (ex and WS_EX_TOOLWINDOW) != 0
     }
 
-    /** 把 [child] 嵌入 [parent]：剥边框、加 WS_CHILD、定位并显示。返回是否成功。 */
-    fun embed(child: WinDef.HWND, parent: WinDef.HWND, x: Int, y: Int, w: Int, h: Int): Boolean {
+    /** 确保宿主窗口带有 WS_CLIPCHILDREN，防止 Compose/Skiko OpenGL 覆盖或涂抹嵌入式原生视频子窗口 */
+    fun ensureHostClipChildren(parent: WinDef.HWND) {
+        val api = user32 ?: return
+        runCatching {
+            val style = api.GetWindowLongW(parent, GWL_STYLE)
+            if ((style and WS_CLIPCHILDREN) == 0) {
+                api.SetWindowLongW(parent, GWL_STYLE, style or WS_CLIPCHILDREN or WS_CLIPSIBLINGS)
+            }
+        }
+    }
+
+    /**
+     * 把 [child] 嵌入 [parent]：宿主加 WS_CLIPCHILDREN、子窗剥边框加 WS_CHILD、定位并显示。
+     *
+     * @param disableChildInput 为 true 时对子窗口调用 `EnableWindow(false)`：
+     *   - 视频仍满帧渲染，且 `PostMessageW` 按键控制（暂停/静音/音量）照常生效；
+     *   - 所有鼠标点击/双击/移动与键盘焦点全部透传给宿主 Compose 窗口，防止 ffplay 抢占 `Esc`/`F` 或拦截单击暂停。
+     */
+    fun embed(
+        child: WinDef.HWND,
+        parent: WinDef.HWND,
+        x: Int,
+        y: Int,
+        w: Int,
+        h: Int,
+        disableChildInput: Boolean = false
+    ): Boolean {
         val api = user32 ?: return false
         return runCatching {
+            ensureHostClipChildren(parent)
             api.ShowWindow(child, SW_HIDE)
             api.SetParent(child, parent)
             val style = api.GetWindowLongW(child, GWL_STYLE)
@@ -219,6 +255,9 @@ internal object FfplayWindowFx {
             )
             val ex = api.GetWindowLongW(child, GWL_EXSTYLE)
             api.SetWindowLongW(child, GWL_EXSTYLE, ex and WS_EX_APPWINDOW.inv())
+            if (disableChildInput) {
+                api.EnableWindow(child, false)
+            }
             api.MoveWindow(child, x, y, w.coerceAtLeast(1), h.coerceAtLeast(1), true)
             api.SetWindowPos(
                 child,
@@ -227,6 +266,8 @@ internal object FfplayWindowFx {
                 SWP_NOMOVE or SWP_NOSIZE or SWP_NOZORDER or SWP_NOACTIVATE or SWP_FRAMECHANGED
             )
             api.ShowWindow(child, SW_SHOW)
+            api.InvalidateRect(child, null, true)
+            api.UpdateWindow(child)
             true
         }.onFailure { Log.w(TAG, "ffplay 窗口嵌入失败: ${it.message}") }.getOrDefault(false)
     }
@@ -234,7 +275,129 @@ internal object FfplayWindowFx {
     /** 同步子窗口位置（坐标为宿主**客户区**坐标，与 Compose 的 boundsInWindow 一致） */
     fun moveWindow(child: WinDef.HWND, x: Int, y: Int, w: Int, h: Int) {
         val api = user32 ?: return
-        runCatching { api.MoveWindow(child, x, y, w.coerceAtLeast(1), h.coerceAtLeast(1), true) }
+        runCatching {
+            api.SetWindowPos(
+                child,
+                null,
+                x, y,
+                w.coerceAtLeast(1), h.coerceAtLeast(1),
+                SWP_NOZORDER or SWP_NOACTIVATE
+            )
+            api.InvalidateRect(child, null, false)
+            api.UpdateWindow(child)
+        }
+    }
+
+    /** 读取窗口所在显示器的完整物理像素矩形（含任务栏区域，用于无边框真全屏） */
+    fun getMonitorBounds(hwnd: WinDef.HWND): java.awt.Rectangle? {
+        val api = user32 ?: return null
+        return runCatching {
+            val hMon = api.MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) ?: return@runCatching null
+            // MONITORINFO 结构体固定 40 字节：cbSize(0), rcMonitor(4..19), rcWork(20..35), dwFlags(36)
+            val mi = Memory(40)
+            mi.setInt(0, 40)
+            if (!api.GetMonitorInfoW(hMon, mi)) return@runCatching null
+            val left = mi.getInt(4)
+            val top = mi.getInt(8)
+            val right = mi.getInt(12)
+            val bottom = mi.getInt(16)
+            java.awt.Rectangle(left, top, (right - left).coerceAtLeast(1), (bottom - top).coerceAtLeast(1))
+        }.getOrNull()
+    }
+
+    /** 读取窗口当前客户区物理宽高（像素） */
+    fun getClientSize(hwnd: WinDef.HWND): Pair<Int, Int>? {
+        val api = user32 ?: return null
+        return runCatching {
+            val rect = WinDef.RECT()
+            if (!api.GetClientRect(hwnd, rect)) return@runCatching null
+            val w = rect.right - rect.left
+            val h = rect.bottom - rect.top
+            if (w > 0 && h > 0) w to h else null
+        }.getOrNull()
+    }
+
+    /** 读取窗口当前外框物理矩形（屏幕像素） */
+    fun getWindowRect(hwnd: WinDef.HWND): java.awt.Rectangle? {
+        val api = user32 ?: return null
+        return runCatching {
+            val rect = WinDef.RECT()
+            if (!api.GetWindowRect(hwnd, rect)) return@runCatching null
+            java.awt.Rectangle(rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top)
+        }.getOrNull()
+    }
+
+    /** 读取窗口样式与扩展样式 */
+    fun getWindowStyles(hwnd: WinDef.HWND): Pair<Int, Int>? {
+        val api = user32 ?: return null
+        return runCatching {
+            api.GetWindowLongW(hwnd, GWL_STYLE) to api.GetWindowLongW(hwnd, GWL_EXSTYLE)
+        }.getOrNull()
+    }
+
+    /** 切换为无边框全屏样式并精确覆盖目标显示器矩形（不走 AWT 独占全屏，避免破坏嵌入式子窗口与 Skiko 表面） */
+    fun applyBorderlessFullscreen(hwnd: WinDef.HWND, mon: java.awt.Rectangle): Boolean {
+        val api = user32 ?: return false
+        return runCatching {
+            val style = api.GetWindowLongW(hwnd, GWL_STYLE)
+            val borderless = (style and (WS_CAPTION or WS_THICKFRAME or WS_MINIMIZEBOX or WS_MAXIMIZEBOX or WS_SYSMENU).inv()) or
+                WS_CLIPCHILDREN or WS_CLIPSIBLINGS or WS_VISIBLE
+            api.SetWindowLongW(hwnd, GWL_STYLE, borderless)
+            val ex = api.GetWindowLongW(hwnd, GWL_EXSTYLE)
+            // 清除客户端凹陷边缘与窗口边缘，确保 0px 边框完整铺满屏幕
+            val cleanEx = ex and (0x00000100 or 0x00000200 or 0x00020000).inv()
+            api.SetWindowLongW(hwnd, GWL_EXSTYLE, cleanEx)
+            // HWND_TOP (0)：配合无边框且精确覆盖 rcMonitor，Windows Shell 自动将任务栏压在下方，
+            // 同时允许播放器自家的 alwaysOnTop 悬浮控制栏绘制在视频之上
+            api.SetWindowPos(
+                hwnd,
+                WinDef.HWND(Pointer.createConstant(0L)),
+                mon.x, mon.y, mon.width, mon.height,
+                SWP_FRAMECHANGED or 0x0040 // SWP_SHOWWINDOW
+            )
+            true
+        }.onFailure { Log.w(TAG, "应用无边框全屏失败: ${it.message}") }.getOrDefault(false)
+    }
+
+    /** 从无边框全屏恢复原始窗口样式与矩形 */
+    fun restoreWindowedStyle(hwnd: WinDef.HWND, origStyle: Int, origExStyle: Int, origRect: java.awt.Rectangle) {
+        val api = user32 ?: return
+        runCatching {
+            api.SetWindowLongW(hwnd, GWL_STYLE, origStyle)
+            api.SetWindowLongW(hwnd, GWL_EXSTYLE, origExStyle)
+            api.SetWindowPos(
+                hwnd,
+                WinDef.HWND(Pointer.createConstant(-2L)), // HWND_NOTOPMOST
+                origRect.x, origRect.y, origRect.width.coerceAtLeast(320), origRect.height.coerceAtLeast(240),
+                SWP_FRAMECHANGED or 0x0040
+            )
+        }.onFailure { Log.w(TAG, "恢复窗口化样式失败: ${it.message}") }
+    }
+
+    /** 将全屏悬浮 HUD 窗口标记为 WS_EX_TOOLWINDOW（隐藏任务栏图标，不抢占 Alt+Tab） */
+    fun markFloatingHudWindow(awtWindow: java.awt.Window) {
+        val api = user32 ?: return
+        val hwnd = FfplayManager.hostWindowHandle(awtWindow) ?: return
+        runCatching {
+            val ex = api.GetWindowLongW(hwnd, GWL_EXSTYLE)
+            val updated = (ex and WS_EX_APPWINDOW.inv()) or WS_EX_TOOLWINDOW
+            if (updated != ex) {
+                api.SetWindowLongW(hwnd, GWL_EXSTYLE, updated)
+                api.SetWindowPos(
+                    hwnd, null, 0, 0, 0, 0,
+                    SWP_NOMOVE or SWP_NOSIZE or SWP_NOZORDER or SWP_NOACTIVATE or SWP_FRAMECHANGED
+                )
+            }
+        }
+    }
+
+    /** 获取当前鼠标的屏幕物理像素坐标（供全屏自动呼出/隐藏悬浮控制栏使用） */
+    fun getCursorScreenPos(): Pair<Int, Int>? {
+        val api = user32 ?: return null
+        return runCatching {
+            val pt = WinDef.POINT()
+            if (api.GetCursorPos(pt)) pt.x to pt.y else null
+        }.getOrNull()
     }
 
     /**

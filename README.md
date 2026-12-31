@@ -90,6 +90,8 @@ Range 分片并发 + 断点续传，B 站高清自动合轨。
 
 - **分享链接解析** —— 识别夸克 / UC / 迅雷 / 百度 / 139 / 123 / 115 / 光鸭 / 蓝奏云 / 蓝奏云优享版 分享链接并自动匹配提取码，另支持 GitHub 仓库 / 账号 / 文件直链
 
+- **网盘视频在线预览与连播（腾讯视频风格影院播放器）** —— 解析网盘分享目录后自动识别全部视频文件（MP4 / MKV / MOV / AVI / WEBM / FLV / TS / M3U8 等），支持在文件列表一键「预览」、目录顶部一键「连播视频 / 继续连播」、以及下载直链弹窗一键「在线预览」；播放器为全窗深色影院覆盖层，内置**全屏切换、自然剧集排序与右侧可折叠方格/列表选集抽屉、自动连播（含 3 秒倒计时）/ 单集循环 / 列表循环 / 播完暂停、0.5x–3.0x 倍速播放、实时音量滑块与静音、画面比例切换（适应 / 16:9 / 4:3 / 铺满）、断点续播记忆、后台一键下载当前视频、本地回环 HTTP Range 代理（自动续签过期直链 + 实时速率监控 + 零命令行凭证泄漏）及完整键盘快捷键**
+
 - **视频解析与预览** —— 粘贴抖音 / 快手 / 微博 / 小红书 / B站 / AcFun / Pixiv 作品链接（短链、口令、整段文案均可）即可解析；在线预览优先用 **ffplay** 直读直链（真·边下边播，HLS 原生支持），本机没装 FFmpeg 时回退内置播放器并可一键下载引擎到应用私有目录（不改系统环境变量）；图集可放大查看，下载支持 DASH 合轨（优先 ffmpeg `-c copy`）与 Live Photo 动图合成（可存动态照片 / 静图 / 视频）
 
 - **高速下载** —— Range 分片并发 + 断点续传 + 慢连接自动换线 + 全局限速；B 站高清分轨两轨并行下载后自动合轨
@@ -130,7 +132,7 @@ Range 分片并发 + 断点续传，B 站高清自动合轨。
 | 持久化         | `sqlite-jdbc`（SQLite）+ 本地 `.properties` 偏好文件（不再写注册表） |
 | 网络          | OkHttp 4.12.0（请求 + 分片下载）                           |
 | 内嵌浏览器       | JCEF 132（Chromium）                                 |
-| 视频预览        | ffplay（FFmpeg 套件，边下边播）+ JavaFX Media（兜底）        |
+| 视频预览        | ffplay（FFmpeg 套件，本地 HTTP Range 代理边下边播，全格式 + 倍速）+ JavaFX Media（兜底） |
 | 原生桥接        | JNA（Win32 API）+ 自编 `darkmode.dll`                  |
 | 构建分发        | Gradle + jlink + jpackage + Inno Setup             |
 | Markdown 渲染 | multiplatform-markdown-renderer（GFM：README / 更新说明） |
@@ -139,25 +141,75 @@ Range 分片并发 + 断点续传，B 站高清自动合轨。
 
 1. 在「网盘」页登录需要使用的网盘账号（推荐内嵌浏览器登录）；视频解析平台的登录在「解析」页对应平台卡片或结果页里完成
 2. 在「解析」页粘贴分享链接或视频链接（可带提取码，支持从剪贴板一键粘贴）
-3. 网盘分享会进入文件浏览页，视频链接会进入结果页（可选清晰度 / 图集 / 预览）
-4. 在「下载」页查看进度，支持暂停 / 继续 / 删除 / 打开；进度同步显示在 Windows 通知中心
+3. 网盘分享会进入文件浏览页：视频文件旁提供「预览」按钮，目录含视频时顶部提供「连播视频 / 继续连播」按钮，点击即可打开腾讯视频风格全窗影院播放器在线观看；点击任意文件也可在直链弹窗中选择「在线预览」或「开始下载」
+4. 播放器常用快捷键：`Space` 播放/暂停、`←/→` 快退/快进 10 秒（`Shift`+30 秒）、`↑/↓` 调节音量、`M` 静音、`[/]` 调整倍速、`P/N` 上/下一集、`L` 展开/收起选集、`F` 全屏、`Esc` 退出全屏或关闭播放器
+5. 在「下载」页查看进度，支持暂停 / 继续 / 删除 / 打开；进度同步显示在 Windows 通知中心
+
+## 核心目录与模块结构
+
+```text
+Project13_YunX-Desktop/
+├── desktop/src/main/kotlin/com/yunx/app/
+│   ├── Main.kt / AppContext.kt                 # 应用入口、窗口生命周期、全屏与数据目录管理
+│   ├── data/
+│   │   ├── network/                            # 10 大网盘 + GitHub + 视频平台 API 与协议实现
+│   │   ├── repository/                         # 网盘账号与分享解析仓库（含免转存与临时目录清理）
+│   │   ├── download/                           # Range 多线程分片下载器、DASH/HLS 合轨、百度 P2P
+│   │   ├── preview/                            # 在线视频预览内核与服务
+│   │   │   ├── NetdiskVideoCatalog.kt          # 视频后缀识别、MIME 映射与自然剧集排序（含中文集数）
+│   │   │   ├── NetdiskVideoSession.kt          # 网盘视频连播会话与解析流模型
+│   │   │   ├── NetdiskStreamProxy.kt           # 127.0.0.1 本地 HTTP Range 代理（自动续签直链 + 测速）
+│   │   │   ├── NetdiskMp4PreviewSession.kt     # JavaFX 兜底引擎的网盘 MP4/FLV 缓冲会话
+│   │   │   ├── FfplayPlaybackMath.kt           # 倍速滤镜链（STARTPTS 锚定）、变速时间轴、音量步进算法
+│   │   │   ├── VideoPlaybackHistory.kt         # 断点续播进度记忆与播放器偏好持久化
+│   │   │   ├── FfplayManager.kt / FfplayWindowFx.kt # FFmpeg 精简版下载、命令行构建与 Win32 窗口嵌入（direct3d11 + WS_CLIPCHILDREN）
+│   │   │   ├── TheaterFullscreen.kt            # Win32 无边框真全屏管理器（全屏铺满 + 自动隐藏悬浮控制栏）
+│   │   │   └── Mp4PreviewSession.kt / HlsPreviewSession.kt # 短视频平台预览会话
+│   │   ├── db/ / prefs/ / security/ / backup/  # SQLite 持久化、AES-GCM 凭证加密与认证备份
+│   │   └── bridge/ / gopeed/ / update/         # 浏览器插件回环桥、Gopeed 引擎与更新检查
+│   └── ui/
+│       ├── MainScreen.kt                       # 主框架与全窗影院播放器覆盖层挂载
+│       ├── resolve/
+│       │   ├── ShareDetailScreen.kt            # 网盘分享目录浏览、视频高亮、单集预览与连播入口
+│       │   └── DownloadLinkDialog.kt           # 下载直链确认弹窗（视频文件直通「在线预览」）
+│       ├── components/
+│       │   ├── NetdiskVideoPlayerOverlay.kt    # 腾讯视频风格在线视频播放器 UI、选集抽屉与快捷键
+│       │   ├── NetdiskPlayerEngines.kt         # FFplay 流式引擎与 JavaFX 兜底引擎统一控制器
+│       │   ├── PlayerIcons.kt                  # 播放器纯矢量图标集（零体积膨胀）
+│       │   └── VideoPreviewOverlay.kt / FfplayPlayer.kt # 视频作品解析预览组件
+│       ├── screens/ / viewmodel/ / login/      # 各页面、ViewModel 与 JCEF 登录流程
+│       └── theme/                              # Material 3 深浅色主题与动态取色
+├── desktop/src/test/kotlin/                    # JUnit 4 单元测试（含视频目录、流代理、倍速数学、续播记忆）
+├── browser-extension/                          # Chrome / Edge 扩展「云析下载助手」（MV3）
+├── launcher/ / picker/ / installer/            # 原生启动器、窗口选位器与 Inno Setup 打包脚本
+├── .github/workflows/sync-and-release.yml      # GitHub Actions 自动同步上游 + 打包发布改版 Release 工作流
+└── run.ps1 / jdk-setup.ps1                     # 构建、运行、打包与 JDK 17 自动装配脚本
+```
+
+## 自动同步上游与改版自动更新
+
+- **应用内更新源**：[UpdateChecker.kt](desktop/src/main/kotlin/com/yunx/app/data/update/UpdateChecker.kt) 与安装程序更新链接已指向 `FY-KK/YunX-Desktop`，避免误装官方原版覆盖在线视频预览功能。
+- **云端自动同步与发版**：[.github/workflows/sync-and-release.yml](.github/workflows/sync-and-release.yml) 每天北京时间 10:00 自动拉取合并 `tidain/YunX-Desktop` 最新提交（也支持在 GitHub Actions 页面手动触发 `Run workflow`），运行全量单元测试后自动编译发布含改版功能的 `YunX-Desktop-setup-<ver>.exe`（安装版）与 `YunX-Desktop-portable-<ver>.zip`（便携版）到 `FY-KK/YunX-Desktop` Releases；如遇代码合并冲突会自动在本仓库创建提醒 Issue。
 
 设置项、数据目录、托盘操作见 **[使用说明](docs/USAGE.md)**。
 
-## 构建
+## 构建与发布产物
 
-要求：Windows 10/11 x64，另需一个 **C++ 编译器**（托盘菜单配色桥接层用；缺它时 `run` / `package` /
-`installer` 会在这一步失败）。JDK、Gradle、Inno Setup 均无需手动安装。
+要求：Windows 10/11 x64，另需一个 **C++ 编译器**（支持 Visual Studio 2019 / 2022 / 18+ 的 MSVC `cl.exe` 或 MinGW `g++`，用于编译托盘菜单配色桥接层 `darkmode.dll`）。JDK 17、Gradle、Inno Setup 6 均无需手动安装，构建脚本会自动装配。
 
 ```powershell
-git clone https://github.com/tidain/YunX-Desktop.git
-cd YunX-Desktop
-
 .\run.ps1 run        # 编译并启动（开发，含 darkmode.dll）
 .\run.ps1 build      # 仅编译 Kotlin（不需要 C++ 编译器）
-.\run.ps1 package    # 免安装便携版 → release\YunX-Desktop\
-.\run.ps1 installer  # 单文件安装程序 → release\YunX-Desktop-setup-*.exe
+.\run.ps1 package    # 免安装便携版 → release\YunX-Desktop\YunX-Desktop.exe
+.\run.ps1 installer  # 免安装便携版 + 单文件安装程序 → release\YunX-Desktop-setup-1.3.5.exe
+
+# 运行全部单元测试（含网盘视频预览、流代理与倍速算法单测，无需 C++ 编译器）
+java -jar gradle\wrapper\gradle-wrapper.jar :desktop:testInProcess --console=plain
 ```
+
+当前已构建产物（均包含完整的网盘视频在线预览播放器与原生 `darkmode.dll`）：
+- **免安装便携版**：`release\YunX-Desktop\YunX-Desktop.exe`（整个 `release\YunX-Desktop\` 目录拷走即用，含精简 JRE、JCEF 原生包、Skiko 与 `darkmode.dll`）
+- **单文件安装程序**：`release\YunX-Desktop-setup-1.3.5.exe`（Inno Setup 6 中文向导，支持自定义安装目录、开始菜单/桌面快捷方式及卸载）
 
 环境要求、版本号管理与打包产物见 **[构建与打包](docs/BUILD.md)**。
 

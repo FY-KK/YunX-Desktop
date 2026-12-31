@@ -77,6 +77,7 @@ import com.yunx.app.data.network.ShareLinkParser
 import com.yunx.app.data.network.video.VideoLinkParser
 import com.yunx.app.data.network.SharePlatform
 import com.yunx.app.data.network.model.ShareFile
+import com.yunx.app.data.preview.NetdiskVideoCatalog
 import com.yunx.app.ui.SnackbarController
 import com.yunx.app.ui.components.GitHubMarkdownImageTransformer
 import com.yunx.app.ui.components.rememberDownloadDirPicker
@@ -456,12 +457,17 @@ fun ResolveScreen(
         )
     }
 
-    // 下载直链弹窗
+    // 下载直链弹窗（视频文件同时提供「在线预览」按钮，免重复取链直接进入播放器）
     downloadLink?.let { link ->
         DownloadLinkDialog(
             link = link,
             onDownload = { viewModel.startDownload(link) },
             onDismiss = { viewModel.dismissDownloadDialog() },
+            onPreviewVideo = if (NetdiskVideoCatalog.isVideoFileName(link.filename)) {
+                { viewModel.openVideoPreviewFromDialog(link) }
+            } else {
+                null
+            },
             saveDir = viewModel.pendingSaveDir.takeIf { it.isNotBlank() },
             onChangeSaveDir = { pickDownloadDir { viewModel.chooseDownloadDir(it) } }
         )
