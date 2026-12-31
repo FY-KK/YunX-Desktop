@@ -212,7 +212,7 @@ jobs:
       - name: 运行全量单元测试
         shell: pwsh
         run: |
-          & "$env:JAVA_HOME\bin\java.exe" -Xmx128m -Dorg.gradle.appname=gradlew -jar gradle\wrapper\gradle-wrapper.jar :desktop:testInProcess --console=plain
+          & "$env:JAVA_HOME\bin\java.exe" "-Xmx128m" "-Dorg.gradle.appname=gradlew" -jar gradle\wrapper\gradle-wrapper.jar :desktop:testInProcess --console=plain
           if ($LASTEXITCODE -ne 0) { throw "单元测试未通过，中止发版！" }
 
       - name: 构建免安装便携版与单文件安装程序 (.exe)
@@ -276,21 +276,25 @@ jobs:
           [System.IO.File]::WriteAllText($notesFile, $body, (New-Object System.Text.UTF8Encoding($false)))
 
           $exists = $false
+          $prevEap = $ErrorActionPreference
+          $ErrorActionPreference = "Continue"
           gh release view $tag --repo "${{ env.FORK_REPO }}" 2>$null | Out-Null
           if ($LASTEXITCODE -eq 0) { $exists = $true }
+          $ErrorActionPreference = $prevEap
 
           if ($exists) {
             Write-Host "Release $tag 已存在，覆盖上传最新安装包与说明..."
             gh release edit $tag --repo "${{ env.FORK_REPO }}" --notes-file $notesFile
+            if ($LASTEXITCODE -ne 0) { throw "更新 Release 说明失败" }
             gh release upload $tag $setupExe $portableZip --repo "${{ env.FORK_REPO }}" --clobber
           } else {
-            $args = @("release", "create", $tag, $setupExe, $portableZip,
+            $ghArgs = @("release", "create", $tag, $setupExe, $portableZip,
               "--repo", "${{ env.FORK_REPO }}",
               "--title", "YunX-Desktop $tag (在线视频预览改版)",
               "--notes-file", $notesFile,
               "--target", "${{ needs.sync-and-check.outputs.commit_sha }}")
-            if ($isPre) { $args += "--prerelease" }
-            & gh @args
+            if ($isPre) { $ghArgs += "--prerelease" }
+            & gh @ghArgs
           }
           if ($LASTEXITCODE -ne 0) { throw "发布 GitHub Release 失败" }
           Write-Host "[OK] Release $tag 已发布到 ${{ env.FORK_REPO }}"
