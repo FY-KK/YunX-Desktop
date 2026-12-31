@@ -79,7 +79,6 @@ import com.yunx.app.data.network.model.ShareSession
 import com.yunx.app.data.prefs.SettingsRepository
 import com.yunx.app.data.preview.NetdiskVideoCatalog
 import com.yunx.app.data.preview.VideoPlaybackHistory
-import com.yunx.app.ui.components.PlayerIcons
 import com.yunx.app.ui.components.ScrollToTopButton
 import com.yunx.app.ui.components.rememberDownloadDirPicker
 import com.yunx.app.ui.items.MultiSelectAction
@@ -334,20 +333,20 @@ fun ShareDetailScreen(
                     file = file,
                     modifier = animateItemIfAllowed(),
                     onClick = {
-                        if (viewModel.multiSelectMode) {
-                            viewModel.toggleSelect(file)
-                        } else if (file.isdir) {
-                            viewModel.openFolder(file)
-                        } else {
-                            checkBaiduLimit(file) { viewModel.fetchDownloadLink(file) }
+                        when {
+                            viewModel.multiSelectMode -> viewModel.toggleSelect(file)
+                            file.isdir -> viewModel.openFolder(file)
+                            isVideo -> viewModel.openVideoPreview(file, files)
+                            else -> checkBaiduLimit(file) { viewModel.fetchDownloadLink(file) }
                         }
                     },
-                    onPreviewVideo = if (!viewModel.multiSelectMode && isVideo) {
-                        { viewModel.openVideoPreview(file, files) }
+                    // 视频行点击直接播放，行尾提供快捷下载图标按钮（1 次点击即可获取下载直链）
+                    onDownload = if (!viewModel.multiSelectMode && isVideo) {
+                        { checkBaiduLimit(file) { viewModel.fetchDownloadLink(file) } }
                     } else {
                         null
                     },
-                    // 仅夸克分享显示转存按钮（多选时隐藏）
+                    // 仅支持转存的分享显示转存按钮（多选时隐藏）
                     onSave = if (!viewModel.multiSelectMode && viewModel.canSave) {
                         { viewModel.requestSave(file) }
                     } else {
@@ -709,8 +708,8 @@ internal fun CrumbBar(
 internal fun ShareFileRow(
     file: ShareFile,
     onClick: () -> Unit,
-    /** 非空时行尾显示「预览」按钮（视频文件一键进入在线播放器） */
-    onPreviewVideo: (() -> Unit)? = null,
+    /** 非空时行尾显示快捷「下载」图标按钮（用于点击即播的视频行） */
+    onDownload: (() -> Unit)? = null,
     /** 非空时行尾显示「转存」按钮 */
     onSave: (() -> Unit)? = null,
     /** 非空时行尾显示「更多」按钮（打开文件操作菜单） */
@@ -777,7 +776,7 @@ internal fun ShareFileRow(
                     Icon(
                         imageVector = when {
                             file.isdir -> Icons.Outlined.Folder
-                            isVideo -> PlayerIcons.VideoFile
+                            isVideo -> Icons.Outlined.PlayCircleOutline
                             else -> Icons.Outlined.InsertDriveFile
                         },
                         contentDescription = null,
@@ -819,19 +818,14 @@ internal fun ShareFileRow(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            if (onPreviewVideo != null) {
-                TextButton(
-                    onClick = onPreviewVideo,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                ) {
+            if (onDownload != null) {
+                IconButton(onClick = onDownload, modifier = Modifier.size(36.dp)) {
                     Icon(
-                        imageVector = Icons.Outlined.PlayCircleOutline,
-                        contentDescription = "在线预览视频",
+                        imageVector = Icons.Outlined.Download,
+                        contentDescription = "下载",
                         modifier = Modifier.size(18.dp),
-                        tint = MaterialTheme.colorScheme.primary
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("预览", style = MaterialTheme.typography.labelLarge)
                 }
             }
             if (onSave != null) {

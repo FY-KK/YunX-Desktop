@@ -49,7 +49,7 @@ fun DownloadLinkDialog(
     link: DownloadLink,
     onDownload: () -> Unit,
     onDismiss: () -> Unit,
-    /** 非空且为视频文件时显示「在线预览」按钮，无缝复用当前直链进入腾讯视频风格播放器 */
+    /** 非空且为视频文件时显示「在线预览」按钮，无缝复用当前直链进入极简网盘播放器 */
     onPreviewVideo: (() -> Unit)? = null,
     /** 本次下载的保存目录；null/空 = 跟随全局设置（沿用旧提示文案） */
     saveDir: String? = null,

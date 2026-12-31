@@ -20,6 +20,8 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -44,20 +46,22 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.ViewList
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -67,7 +71,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -100,7 +103,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.rememberWindowState
-import androidx.compose.material3.LocalContentColor
 import com.yunx.app.data.network.model.ShareFile
 import com.yunx.app.data.prefs.SettingsRepository
 import com.yunx.app.data.preview.FfplayManager
@@ -133,37 +135,24 @@ import java.awt.event.KeyEvent
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-// ---- 腾讯视频风格深色影院色板 ----
-private val TvBg = Color(0xFF0A0B0E)
-private val TvChrome = Color(0xFF13151C)
-private val TvChromeBorder = Color(0xFF232736)
-private val TvDrawerBg = Color(0xFF161821)
-private val TvCardBg = Color(0xFF1F2230)
-private val TvCardHover = Color(0xFF282C3D)
-private val TvAccent = Color(0xFFFF6A00)
-private val TvAccentSoft = Color(0x2EFF6A00)
-private val TvGold = Color(0xFFFFB443)
-private val TvTextPrimary = Color(0xFFF3F5FA)
-private val TvTextSecondary = Color(0xFFA0A7BA)
-private val TvTextMuted = Color(0xFF6C7388)
-
-/** 控制栏上方展开的功能面板（放置在视频视口之外，不会被重量级原生视频画面遮挡） */
+/** 控制栏上方展开的轻量化面板（位于原生视频视口之外，不会被视频画面遮挡） */
 private enum class PlayerStrip {
-    NONE, SPEED, PLAY_MODE, ASPECT, ENGINE, SHORTCUTS
+    NONE, SPEED, PLAY_MODE, MORE
 }
 
 /** 独立后台作用域，用于播放器关闭后安全执行云端临时目录清理 */
 private val playerCleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
 /**
- * 腾讯视频风格网盘在线视频播放器全窗覆盖层。
+ * 极简网盘风格在线视频播放器覆盖层（完整跟随云析 Material 3 浅色/深色与自定义主题色）。
  *
- * 布局特点：
- * - 顶栏、右侧可折叠选集抽屉、功能展开条、进度条与底部控制栏全部处于原生视频视口之外，
- *   兼容 Win32 `SetParent` 嵌入的 FFplay 窗口与 JavaFX `SwingPanel`，任何按钮和菜单都不会被画面盖住；
- * - 支持全屏、连播（自动连播 / 单集循环 / 列表循环 / 播完暂停）、3 秒连播倒计时、
- *   0.5x~3.0x 倍速、音量滑块、画面比例（适应 / 16:9 / 4:3 / 铺满）、方格/列表选集抽屉、
- *   断点续播记忆、网盘后台一键下载、以及完整桌面快捷键。
+ * 设计要点：
+ * - 点击网盘列表中的视频即可直接进入沉浸观看，选集抽屉默认收起不侵占画面；
+ * - 顶栏、底部控制条、功能展开条与选集抽屉均直接取用 `MaterialTheme.colorScheme`，
+ *   完美适配浅色、深色与自定义种子色，界面克制干净；
+ * - 全屏走 Win32 无边框真全屏 + 鼠标静置自动隐藏的悬浮控制栏，画面 100% 铺满且零定格；
+ * - 完整保留连播（自动连播 / 单集循环 / 列表循环 / 播完暂停）、3 秒连播倒计时、
+ *   0.5x~3.0x 倍速、音量、画面比例、方格/列表选集抽屉、断点续播记忆、后台下载与全套快捷键。
  */
 @Composable
 fun NetdiskVideoPlayerOverlay(
@@ -215,10 +204,10 @@ private fun NetdiskVideoPlayerStage(
     var volume by remember { mutableStateOf(history.preferredVolume) }
     var aspectMode by remember { mutableStateOf(history.preferredAspectMode) }
 
-    // 界面状态
+    // 界面状态：极简模式默认收起选集抽屉，点开视频即享最大视野
     var fullscreen by remember(request) { mutableStateOf(false) }
-    var showEpisodeDrawer by remember(request) { mutableStateOf(playlist.size > 1) }
-    var drawerGridMode by remember { mutableStateOf(playlist.size >= 6) }
+    var showEpisodeDrawer by remember(request) { mutableStateOf(false) }
+    var drawerGridMode by remember { mutableStateOf(playlist.size >= 8) }
     var drawerReversed by remember { mutableStateOf(false) }
     var drawerQuery by remember(request) { mutableStateOf("") }
     var searchFocused by remember { mutableStateOf(false) }
@@ -242,7 +231,6 @@ private fun NetdiskVideoPlayerStage(
     var resolveError by remember { mutableStateOf<String?>(null) }
     var resolvedStream by remember { mutableStateOf<NetdiskResolvedVideoStream?>(null) }
     var episodeStartMs by remember { mutableStateOf(0L) }
-    // 记录本集生命周期内产生的所有云端临时清理回调（初链 + 续签链），切集/退出时统一释放
     val pendingCleanups = remember { mutableListOf<suspend () -> Unit>() }
 
     // 仅一次性消费「从下载弹窗传入的已解析流」
@@ -252,7 +240,6 @@ private fun NetdiskVideoPlayerStage(
         feedbackToast = msg
     }
 
-    // 定时自动隐藏轻提示
     LaunchedEffect(feedbackToast) {
         if (feedbackToast != null) {
             delay(2_200)
@@ -260,7 +247,6 @@ private fun NetdiskVideoPlayerStage(
         }
     }
 
-    // 续播提示自动隐藏
     LaunchedEffect(resumeBannerMs) {
         if (resumeBannerMs != null) {
             delay(6_500)
@@ -314,7 +300,7 @@ private fun NetdiskVideoPlayerStage(
         }
     }
 
-    // 全屏模式下通过 Win32 GetCursorPos 轻量检测鼠标移动与屏幕边缘悬停（不依赖子窗口消息路由）
+    // 全屏模式下通过 Win32 GetCursorPos 轻量检测鼠标移动与屏幕边缘悬停
     LaunchedEffect(fullscreen, visible) {
         if (!fullscreen || !visible) return@LaunchedEffect
         var lastX = Int.MIN_VALUE
@@ -337,11 +323,11 @@ private fun NetdiskVideoPlayerStage(
                 }
                 lastX = cx
                 lastY = cy
-                val inTop = cy in mon.y..(mon.y + 64) && cx in mon.x..(mon.x + mon.width)
-                val inBottom = cy in (mon.y + mon.height - 155)..(mon.y + mon.height) &&
+                val inTop = cy in mon.y..(mon.y + 60) && cx in mon.x..(mon.x + mon.width)
+                val inBottom = cy in (mon.y + mon.height - 170)..(mon.y + mon.height) &&
                     cx in mon.x..(mon.x + mon.width)
                 val inDrawer = showEpisodeDrawer &&
-                    cx in (mon.x + mon.width - 330)..(mon.x + mon.width) &&
+                    cx in (mon.x + mon.width - 310)..(mon.x + mon.width) &&
                     cy in mon.y..(mon.y + mon.height)
                 inHudZone = inTop || inBottom || inDrawer
                 if (inHudZone) {
@@ -540,7 +526,7 @@ private fun NetdiskVideoPlayerStage(
         }
     }
 
-    // 切换全屏后二次校准 FFplay 子窗口至宿主客户区 100% 尺寸（防止窗口过渡期尺寸滞后）
+    // 切换全屏后二次校准 FFplay 子窗口至宿主客户区 100% 尺寸
     LaunchedEffect(fullscreen, engine) {
         val ff = engine as? NetdiskFfplayEngine ?: return@LaunchedEffect
         if (fullscreen) {
@@ -551,7 +537,7 @@ private fun NetdiskVideoPlayerStage(
         }
     }
 
-    // 每 5 秒定时落盘一次进度（防止异常退出丢进度）
+    // 每 5 秒定时落盘一次进度
     LaunchedEffect(engine, currentFile?.fid) {
         val eng = engine ?: return@LaunchedEffect
         val file = currentFile ?: return@LaunchedEffect
@@ -577,11 +563,12 @@ private fun NetdiskVideoPlayerStage(
         }
     }
 
-    // Esc 键先退出全屏、再收起功能条、最后关闭播放器
+    // Esc 键先退出全屏、再收起面板、再收起选集、最后关闭播放器
     BackHandler(enabled = visible) {
         when {
             fullscreen -> fullscreen = false
             activeStrip != PlayerStrip.NONE -> activeStrip = PlayerStrip.NONE
+            showEpisodeDrawer -> showEpisodeDrawer = false
             else -> onDismiss()
         }
     }
@@ -692,22 +679,18 @@ private fun NetdiskVideoPlayerStage(
         onDispose { manager.removeKeyEventDispatcher(dispatcher) }
     }
 
-    // 抽离可复用的顶栏 / 选集抽屉 / 智能提示条 / 底部控制栏（窗口模式内嵌，全屏模式以悬浮 HUD 浮于 100% 铺满视频之上）
+    // ---- 复用槽位（窗口态内嵌；全屏态以跟随主题的悬浮 HUD 浮于 100% 画面之上） ----
     val topBarSlot: @Composable () -> Unit = {
-        PlayerTopBar(
+        MinimalPlayerTopBar(
             title = currentFile?.let { NetdiskVideoCatalog.displayTitle(it.fname) } ?: request.folderTitle,
             episodeIndex = currentIndex,
             episodeCount = playlist.size,
-            platformName = request.platformName,
             speedBps = engine?.bufferSpeedBps ?: 0L,
-            isFfplay = useFfplay && ffplayExe != null,
-            engineStripOpen = activeStrip == PlayerStrip.ENGINE,
-            shortcutsOpen = activeStrip == PlayerStrip.SHORTCUTS,
-            onToggleEngineStrip = {
-                activeStrip = if (activeStrip == PlayerStrip.ENGINE) PlayerStrip.NONE else PlayerStrip.ENGINE
-            },
-            onToggleShortcuts = {
-                activeStrip = if (activeStrip == PlayerStrip.SHORTCUTS) PlayerStrip.NONE else PlayerStrip.SHORTCUTS
+            onDownloadCurrent = {
+                currentFile?.let {
+                    onDownloadFile(it)
+                    showToast("已加入后台下载：${it.fname}")
+                }
             },
             onBack = { if (fullscreen) fullscreen = false else onDismiss() },
             onClose = onDismiss
@@ -776,7 +759,6 @@ private fun NetdiskVideoPlayerStage(
                 aspectMode = a
                 history.preferredAspectMode = a
                 engine?.updateAspectMode(a)
-                activeStrip = PlayerStrip.NONE
                 showToast("画面比例：${a.label}")
             },
             onSelectEngine = { wantFfplay ->
@@ -784,7 +766,6 @@ private fun NetdiskVideoPlayerStage(
                     showToast("请先点击下方下载 FFmpeg 精简版")
                 } else {
                     useFfplay = wantFfplay
-                    activeStrip = PlayerStrip.NONE
                     showToast(if (wantFfplay) "已切换为 FFplay 流式引擎" else "已切换为内置播放器")
                 }
             },
@@ -801,12 +782,11 @@ private fun NetdiskVideoPlayerStage(
     }
 
     val bottomDockSlot: @Composable () -> Unit = {
-        PlayerBottomDock(
+        MinimalPlayerBottomDock(
             engine = engine,
             volume = volume,
             rate = rate,
             playMode = playMode,
-            aspectMode = aspectMode,
             episodeIndex = currentIndex,
             episodeCount = playlist.size,
             drawerOpen = showEpisodeDrawer,
@@ -823,107 +803,100 @@ private fun NetdiskVideoPlayerStage(
                 activeStrip = if (activeStrip == strip) PlayerStrip.NONE else strip
             },
             onToggleDrawer = { showEpisodeDrawer = !showEpisodeDrawer },
-            onDownloadCurrent = {
-                currentFile?.let {
-                    onDownloadFile(it)
-                    showToast("正在加入后台下载：${it.fname}")
-                }
-            },
             onToggleFullscreen = { fullscreen = !fullscreen },
             onDraggingChange = { sliderDragging = it }
         )
     }
 
-    // ---- 主影院框架 ----
-    // 窗口模式：顶栏 + (视频视口 | 选集抽屉) + 智能条 + 底部控制栏（零重叠）
-    // 全屏模式：主窗口 100% 铺满视频视口（无顶栏/底栏侵占高度，16:9 视频全屏无黑边），
-    //          控制栏与选集抽屉改为腾讯视频风格微透明悬浮 HUD，鼠标静置 2.8 秒自动隐去！
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(TvBg)
+    // ---- 主播放器框架：跟随软件 MaterialTheme.colorScheme ----
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        modifier = Modifier.fillMaxSize()
     ) {
-        if (!fullscreen) {
-            topBarSlot()
-        }
+        Column(modifier = Modifier.fillMaxSize()) {
+            if (!fullscreen) {
+                topBarSlot()
+            }
 
-        Row(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-        ) {
-            Box(
+            Row(
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxHeight()
-                    .background(Color.Black)
-                    .combinedClickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = {
-                            if (engine != null && resolveError == null && !resolving) {
-                                engine.togglePlay()
-                                if (fullscreen) wakeFullscreenHud()
-                                showToast(if (engine.playing) "继续播放" else "已暂停")
+                    .fillMaxWidth()
+            ) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .background(Color.Black)
+                        .combinedClickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {
+                                if (engine != null && resolveError == null && !resolving) {
+                                    engine.togglePlay()
+                                    if (fullscreen) wakeFullscreenHud()
+                                    showToast(if (engine.playing) "继续播放" else "已暂停")
+                                }
+                            },
+                            onDoubleClick = {
+                                fullscreen = !fullscreen
+                            }
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    VideoViewportContent(
+                        resolving = resolving,
+                        resolveError = resolveError,
+                        currentFile = currentFile,
+                        engine = engine,
+                        useFfplay = useFfplay,
+                        hasFfplayExe = ffplayExe != null,
+                        hasNextEpisode = computeNextIndex(currentIndex, VideoPlayMode.AUTO_NEXT) != null,
+                        onRetryResolve = { reloadNonce++ },
+                        onRetryEngine = { engine?.restart() },
+                        onSwitchEngine = {
+                            if (useFfplay) {
+                                useFfplay = false
+                                showToast("已切换为内置播放器")
+                            } else if (ffplayExe != null) {
+                                useFfplay = true
+                                showToast("已切换为 FFplay 流式引擎")
+                            } else {
+                                activeStrip = PlayerStrip.MORE
                             }
                         },
-                        onDoubleClick = {
-                            fullscreen = !fullscreen
-                        }
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                VideoViewportContent(
-                    resolving = resolving,
-                    resolveError = resolveError,
-                    currentFile = currentFile,
-                    engine = engine,
-                    useFfplay = useFfplay,
-                    hasFfplayExe = ffplayExe != null,
-                    hasNextEpisode = computeNextIndex(currentIndex, VideoPlayMode.AUTO_NEXT) != null,
-                    onRetryResolve = { reloadNonce++ },
-                    onRetryEngine = { engine?.restart() },
-                    onSwitchEngine = {
-                        if (useFfplay) {
-                            useFfplay = false
-                            showToast("已切换为内置播放器")
-                        } else if (ffplayExe != null) {
-                            useFfplay = true
-                            showToast("已切换为 FFplay 流式引擎")
-                        } else {
-                            activeStrip = PlayerStrip.ENGINE
-                        }
-                    },
-                    onFfplayInstalled = {
-                        ffplayExe = FfplayManager.locate(forceRefresh = true)
-                        if (ffplayExe != null) {
-                            useFfplay = true
-                            showToast("FFmpeg 已就绪，正在用 FFplay 流式起播")
-                        }
-                    },
-                    onPlayNext = { goNextEpisode() },
-                    onReplay = { switchToEpisode(currentIndex, startFromZero = true) }
-                )
+                        onFfplayInstalled = {
+                            ffplayExe = FfplayManager.locate(forceRefresh = true)
+                            if (ffplayExe != null) {
+                                useFfplay = true
+                                showToast("FFmpeg 已就绪，正在用 FFplay 流式起播")
+                            }
+                        },
+                        onPlayNext = { goNextEpisode() },
+                        onReplay = { switchToEpisode(currentIndex, startFromZero = true) }
+                    )
+                }
+
+                if (!fullscreen) {
+                    AnimatedVisibility(
+                        visible = showEpisodeDrawer && playlist.size > 1,
+                        enter = expandHorizontally(tween(180)) + fadeIn(tween(160)),
+                        exit = shrinkHorizontally(tween(150)) + fadeOut(tween(120))
+                    ) {
+                        drawerSlot()
+                    }
+                }
             }
 
             if (!fullscreen) {
-                AnimatedVisibility(
-                    visible = showEpisodeDrawer && playlist.size > 1,
-                    enter = expandHorizontally(tween(180)) + fadeIn(tween(160)),
-                    exit = shrinkHorizontally(tween(150)) + fadeOut(tween(120))
-                ) {
-                    drawerSlot()
-                }
+                smartStripSlot()
+                bottomDockSlot()
             }
-        }
-
-        if (!fullscreen) {
-            smartStripSlot()
-            bottomDockSlot()
         }
     }
 
-    // ---- 全屏悬浮控制 HUD（仅全屏态挂载；不影响主窗口视频尺寸，真正 100% 全屏无重排） ----
+    // ---- 全屏悬浮控制 HUD（仅全屏态挂载；100% 铺满视频画面，鼠标移出自动隐藏） ----
     if (fullscreen && visible) {
         val hasStripBanner = autoNextTargetIndex != null || resumeBannerMs != null ||
             feedbackToast != null || activeStrip != PlayerStrip.NONE
@@ -931,9 +904,10 @@ private fun NetdiskVideoPlayerStage(
         val bottomVisible = fsHudVisible || showEpisodeDrawer || hasStripBanner
         val drawerVisible = showEpisodeDrawer && playlist.size > 1
         val bottomHeightDp = when {
-            activeStrip == PlayerStrip.ENGINE && ffplayExe == null -> 170
-            hasStripBanner -> 128
-            else -> 82
+            activeStrip == PlayerStrip.MORE && ffplayExe == null -> 228
+            activeStrip == PlayerStrip.MORE -> 178
+            hasStripBanner -> 122
+            else -> 76
         }
         FullscreenFloatingHudWindows(
             topVisible = topVisible,
@@ -943,7 +917,7 @@ private fun NetdiskVideoPlayerStage(
             onExitFullscreen = { fullscreen = false },
             topContent = topBarSlot,
             bottomContent = {
-                Column(modifier = Modifier.fillMaxSize().background(TvChrome)) {
+                Column(modifier = Modifier.fillMaxSize()) {
                     Spacer(Modifier.weight(1f))
                     smartStripSlot()
                     bottomDockSlot()
@@ -955,12 +929,8 @@ private fun NetdiskVideoPlayerStage(
 }
 
 /**
- * 全屏悬浮 HUD 窗口组：顶栏 + 底部控制底座 + 可选右侧选集抽屉。
- *
- * 使用独立无边框 `UTILITY` 置顶窗口浮于 100% 铺满屏幕的视频上方：
- * - 视频画面永远保持全屏分辨率（如 1920×1080），呼出/隐藏控制栏零缩放、零黑屏、零定格；
- * - 中央视频区完全无遮挡，单击播放/暂停、双击退出全屏随时可用；
- * - `Window.Type.UTILITY` 不会在 Windows 任务栏多出图标，`isAutoRequestFocus = false` 呼出时不抢焦点。
+ * 全屏悬浮 HUD 窗口组：顶栏 + 底部控制条 + 可选右侧选集抽屉。
+ * 继承云析当前 Material 3 主题（浅色/深色/自定义种子色），浮于全屏视频之上。
  */
 @Composable
 private fun FullscreenFloatingHudWindows(
@@ -974,8 +944,8 @@ private fun FullscreenFloatingHudWindows(
     drawerContent: @Composable () -> Unit
 ) {
     val mon = TheaterFullscreen.monitorLogicalBounds
-    val topHeight = 49
-    val drawerWidth = 304
+    val topHeight = 45
+    val drawerWidth = 288
 
     // 1. 顶部悬浮栏
     val topState = rememberWindowState(
@@ -1000,13 +970,17 @@ private fun FullscreenFloatingHudWindows(
             if (topVisible) runCatching { FfplayWindowFx.markFloatingHudWindow(awtWin) }
         }
         ComposeEmptyActivityTheme {
-            CompositionLocalProvider(LocalContentColor provides TvTextPrimary) {
-                Box(Modifier.fillMaxSize().background(TvChrome)) { topContent() }
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.fillMaxSize()
+            ) {
+                topContent()
             }
         }
     }
 
-    // 2. 底部悬浮控制栏（含倍速/连播/比例展开条与进度条）
+    // 2. 底部悬浮控制栏
     val bottomY = mon.y + mon.height - bottomHeightDp
     val bottomState = rememberWindowState(
         position = WindowPosition(mon.x.dp, bottomY.dp),
@@ -1030,13 +1004,17 @@ private fun FullscreenFloatingHudWindows(
             if (bottomVisible) runCatching { FfplayWindowFx.markFloatingHudWindow(awtWin) }
         }
         ComposeEmptyActivityTheme {
-            CompositionLocalProvider(LocalContentColor provides TvTextPrimary) {
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.fillMaxSize()
+            ) {
                 bottomContent()
             }
         }
     }
 
-    // 3. 右侧悬浮选集抽屉（仅用户点开「选集」时显示）
+    // 3. 右侧悬浮选集抽屉（仅点开「选集」时显示）
     val drawerHeight = (mon.height - topHeight - bottomHeightDp).coerceAtLeast(240)
     val drawerX = mon.x + mon.width - drawerWidth
     val drawerY = mon.y + topHeight
@@ -1062,135 +1040,92 @@ private fun FullscreenFloatingHudWindows(
             if (drawerVisible) runCatching { FfplayWindowFx.markFloatingHudWindow(awtWin) }
         }
         ComposeEmptyActivityTheme {
-            CompositionLocalProvider(LocalContentColor provides TvTextPrimary) {
-                Box(Modifier.fillMaxSize().background(TvDrawerBg)) { drawerContent() }
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.fillMaxSize()
+            ) {
+                drawerContent()
             }
         }
     }
 }
 
 // =========================================================================
-// 顶部影院栏
+// 极简顶栏（仅保留返回、标题、集数、下载、关闭，贴合云析 Material 3 顶栏）
 // =========================================================================
 
 @Composable
-private fun PlayerTopBar(
+private fun MinimalPlayerTopBar(
     title: String,
     episodeIndex: Int,
     episodeCount: Int,
-    platformName: String,
     speedBps: Long,
-    isFfplay: Boolean,
-    engineStripOpen: Boolean,
-    shortcutsOpen: Boolean,
-    onToggleEngineStrip: () -> Unit,
-    onToggleShortcuts: () -> Unit,
+    onDownloadCurrent: () -> Unit,
     onBack: () -> Unit,
     onClose: () -> Unit
 ) {
+    val cs = MaterialTheme.colorScheme
     Surface(
-        color = TvChrome,
+        color = cs.surface,
+        contentColor = cs.onSurface,
         modifier = Modifier.fillMaxWidth()
     ) {
         Column {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(48.dp)
-                    .padding(horizontal = 8.dp),
+                    .height(44.dp)
+                    .padding(horizontal = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = onBack, modifier = Modifier.size(36.dp)) {
+                IconButton(onClick = onBack, modifier = Modifier.size(34.dp)) {
                     Icon(
                         Icons.AutoMirrored.Filled.ArrowBack,
                         contentDescription = "返回文件列表",
-                        tint = TvTextPrimary,
+                        tint = cs.onSurface,
                         modifier = Modifier.size(20.dp)
                     )
                 }
-                Spacer(Modifier.width(6.dp))
-
-                // 腾讯视频风格橙色播放小圆标
-                Box(
-                    modifier = Modifier
-                        .size(22.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(TvAccent),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        Icons.Rounded.PlayArrow,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
-                Spacer(Modifier.width(8.dp))
+                Spacer(Modifier.width(4.dp))
 
                 Text(
                     text = title,
-                    color = TvTextPrimary,
+                    color = cs.onSurface,
                     style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
+                    fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     modifier = Modifier
                         .weight(1f)
                         .basicMarquee(iterations = Int.MAX_VALUE)
                 )
 
-                Spacer(Modifier.width(8.dp))
-
                 if (episodeCount > 1) {
-                    TopPillBadge(
-                        text = "第 ${episodeIndex + 1}/$episodeCount 集",
-                        bgColor = TvAccentSoft,
-                        textColor = TvGold
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "${episodeIndex + 1} / $episodeCount",
+                        color = cs.onSurfaceVariant,
+                        style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace)
                     )
-                    Spacer(Modifier.width(6.dp))
-                }
-
-                if (platformName.isNotBlank()) {
-                    TopPillBadge(
-                        text = platformName,
-                        bgColor = TvCardBg,
-                        textColor = TvTextSecondary
-                    )
-                    Spacer(Modifier.width(6.dp))
                 }
 
                 if (speedBps > 1024L) {
-                    TopPillBadge(
-                        text = "${formatBytes(speedBps)}/s",
-                        bgColor = Color(0xFF1A2822),
-                        textColor = Color(0xFF66E2A5),
-                        mono = true
-                    )
-                    Spacer(Modifier.width(6.dp))
-                }
-
-                // 引擎切换徽章
-                Surface(
-                    onClick = onToggleEngineStrip,
-                    shape = RoundedCornerShape(6.dp),
-                    color = if (engineStripOpen) TvAccentSoft else TvCardBg,
-                    border = if (engineStripOpen) BorderStroke(1.dp, TvAccent) else null
-                ) {
+                    Spacer(Modifier.width(10.dp))
                     Text(
-                        text = if (isFfplay) "FFplay 流式" else "内置播放",
-                        color = if (engineStripOpen) TvGold else TvTextSecondary,
-                        style = MaterialTheme.typography.labelSmall,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        text = "${formatBytes(speedBps)}/s",
+                        color = cs.onSurfaceVariant,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace)
                     )
                 }
 
                 Spacer(Modifier.width(4.dp))
 
-                IconButton(onClick = onToggleShortcuts, modifier = Modifier.size(34.dp)) {
+                IconButton(onClick = onDownloadCurrent, modifier = Modifier.size(34.dp)) {
                     Icon(
-                        imageVector = PlayerIcons.Keyboard,
-                        contentDescription = "快捷键说明",
-                        tint = if (shortcutsOpen) TvAccent else TvTextSecondary,
-                        modifier = Modifier.size(18.dp)
+                        Icons.Outlined.Download,
+                        contentDescription = "后台下载当前视频",
+                        tint = cs.onSurfaceVariant,
+                        modifier = Modifier.size(19.dp)
                     )
                 }
 
@@ -1198,41 +1133,18 @@ private fun PlayerTopBar(
                     Icon(
                         Icons.Rounded.Close,
                         contentDescription = "关闭播放器",
-                        tint = TvTextSecondary,
-                        modifier = Modifier.size(18.dp)
+                        tint = cs.onSurfaceVariant,
+                        modifier = Modifier.size(19.dp)
                     )
                 }
             }
-            Box(Modifier.fillMaxWidth().height(1.dp).background(TvChromeBorder))
+            HorizontalDivider(thickness = 1.dp, color = cs.outlineVariant.copy(alpha = 0.45f))
         }
     }
 }
 
-@Composable
-private fun TopPillBadge(
-    text: String,
-    bgColor: Color,
-    textColor: Color,
-    mono: Boolean = false
-) {
-    Surface(
-        shape = RoundedCornerShape(6.dp),
-        color = bgColor
-    ) {
-        Text(
-            text = text,
-            color = textColor,
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontFamily = if (mono) FontFamily.Monospace else FontFamily.Default
-            ),
-            maxLines = 1,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-        )
-    }
-}
-
 // =========================================================================
-// 中央视频视口（兼容 FFplay 原生子窗口 / JavaFX SwingPanel / 加载与报错态）
+// 中央视频视口（兼容 FFplay 原生子窗口 / JavaFX SwingPanel / 主题一致状态卡）
 // =========================================================================
 
 @Composable
@@ -1253,15 +1165,15 @@ private fun VideoViewportContent(
 ) {
     when {
         resolving -> {
-            TheaterStatusCard(
+            PlayerStatusCard(
                 loading = true,
-                title = "正在解析网盘视频直链…",
+                title = "正在加载视频…",
                 subtitle = currentFile?.fname.orEmpty()
             )
         }
 
         resolveError != null -> {
-            TheaterErrorCard(
+            PlayerErrorCard(
                 message = resolveError,
                 showFfplayInstaller = false,
                 showSwitchEngine = false,
@@ -1290,7 +1202,7 @@ private fun VideoViewportContent(
                 val err = engine.error
                 val frozen = engine.frozenFrame
                 when {
-                    err != null -> TheaterErrorCard(
+                    err != null -> PlayerErrorCard(
                         message = err,
                         showFfplayInstaller = false,
                         showSwitchEngine = true,
@@ -1317,18 +1229,18 @@ private fun VideoViewportContent(
                             modifier = Modifier.fillMaxSize(),
                             contentScale = ContentScale.FillBounds
                         )
-                        Box(Modifier.fillMaxSize().background(Color(0x99000000)))
-                        TheaterStatusCard(
+                        Box(Modifier.fillMaxSize().background(Color(0x7A000000)))
+                        PlayerStatusCard(
                             loading = true,
                             title = engine.statusText.ifBlank { "正在定位画面…" },
-                            subtitle = if (engine.bufferSpeedBps > 1024L) "当前速率 ${formatBytes(engine.bufferSpeedBps)}/s" else ""
+                            subtitle = if (engine.bufferSpeedBps > 1024L) "${formatBytes(engine.bufferSpeedBps)}/s" else ""
                         )
                     }
 
-                    else -> TheaterStatusCard(
+                    else -> PlayerStatusCard(
                         loading = engine.embedded == null,
-                        title = engine.statusText.ifBlank { "正在缓冲网盘视频…" },
-                        subtitle = if (engine.bufferSpeedBps > 1024L) "当前速率 ${formatBytes(engine.bufferSpeedBps)}/s" else currentFile?.fname.orEmpty()
+                        title = engine.statusText.ifBlank { "正在缓冲视频…" },
+                        subtitle = if (engine.bufferSpeedBps > 1024L) "${formatBytes(engine.bufferSpeedBps)}/s" else currentFile?.fname.orEmpty()
                     )
                 }
             }
@@ -1341,7 +1253,7 @@ private fun VideoViewportContent(
             ) {
                 val err = engine.error
                 when {
-                    err != null -> TheaterErrorCard(
+                    err != null -> PlayerErrorCard(
                         message = err,
                         showFfplayInstaller = engine.requiresFfplayInstall && !hasFfplayExe,
                         showSwitchEngine = hasFfplayExe,
@@ -1359,13 +1271,13 @@ private fun VideoViewportContent(
                         onPlayNext = onPlayNext
                     )
 
-                    !engine.readyToRender -> TheaterStatusCard(
+                    !engine.readyToRender -> PlayerStatusCard(
                         loading = true,
                         title = engine.statusText.ifBlank { "正在缓冲视频…" },
                         subtitle = buildString {
                             if (engine.bufferSpeedBps > 1024L) append("${formatBytes(engine.bufferSpeedBps)}/s")
                             if (engine.bufferedFraction > 0.01f) {
-                                if (isNotEmpty()) append("  ·  ")
+                                if (isNotEmpty()) append(" · ")
                                 append("已缓冲 ${(engine.bufferedFraction * 100).roundToInt()}%")
                             }
                         }
@@ -1387,40 +1299,48 @@ private fun VideoViewportContent(
 }
 
 @Composable
-private fun TheaterStatusCard(
+private fun PlayerStatusCard(
     loading: Boolean,
     title: String,
     subtitle: String
 ) {
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier.padding(32.dp)
+    val cs = MaterialTheme.colorScheme
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = cs.surfaceContainer.copy(alpha = 0.94f),
+        border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.45f)),
+        modifier = Modifier.padding(24.dp)
     ) {
-        if (loading) {
-            CircularProgressIndicator(
-                color = TvAccent,
-                strokeWidth = 3.dp,
-                modifier = Modifier.size(36.dp)
-            )
-            Spacer(Modifier.height(14.dp))
-        }
-        Text(
-            text = title,
-            color = TvTextPrimary,
-            style = MaterialTheme.typography.bodyLarge,
-            fontWeight = FontWeight.Medium,
-            textAlign = TextAlign.Center
-        )
-        if (subtitle.isNotBlank()) {
-            Spacer(Modifier.height(6.dp))
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.padding(horizontal = 28.dp, vertical = 20.dp)
+        ) {
+            if (loading) {
+                CircularProgressIndicator(
+                    color = cs.primary,
+                    strokeWidth = 2.5.dp,
+                    modifier = Modifier.size(30.dp)
+                )
+                Spacer(Modifier.height(12.dp))
+            }
             Text(
-                text = subtitle,
-                color = TvTextSecondary,
-                style = MaterialTheme.typography.bodySmall,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
+                text = title,
+                color = cs.onSurface,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
                 textAlign = TextAlign.Center
             )
+            if (subtitle.isNotBlank()) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = subtitle,
+                    color = cs.onSurfaceVariant,
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center
+                )
+            }
         }
     }
 }
@@ -1432,45 +1352,46 @@ private fun PlaybackEndedCard(
     onReplay: () -> Unit,
     onPlayNext: () -> Unit
 ) {
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier.padding(32.dp)
+    val cs = MaterialTheme.colorScheme
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = cs.surfaceContainer.copy(alpha = 0.96f),
+        border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.5f)),
+        modifier = Modifier.padding(24.dp)
     ) {
-        Text(
-            text = "本集已播放完毕",
-            color = TvTextPrimary,
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold
-        )
-        if (title.isNotBlank()) {
-            Spacer(Modifier.height(6.dp))
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.padding(horizontal = 28.dp, vertical = 22.dp)
+        ) {
             Text(
-                text = title,
-                color = TvTextSecondary,
-                style = MaterialTheme.typography.bodySmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                text = "播放完成",
+                color = cs.onSurface,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
             )
-        }
-        Spacer(Modifier.height(18.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            OutlinedButton(
-                onClick = onReplay,
-                border = BorderStroke(1.dp, TvChromeBorder),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = TvTextPrimary)
-            ) {
-                Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("重播本集")
+            if (title.isNotBlank()) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = title,
+                    color = cs.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
-            if (hasNextEpisode) {
-                Button(
-                    onClick = onPlayNext,
-                    colors = ButtonDefaults.buttonColors(containerColor = TvAccent, contentColor = Color.White)
-                ) {
-                    Icon(PlayerIcons.SkipNext, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.height(16.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedButton(onClick = onReplay) {
+                    Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("播放下一集")
+                    Text("重播")
+                }
+                if (hasNextEpisode) {
+                    Button(onClick = onPlayNext) {
+                        Icon(PlayerIcons.SkipNext, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("下一集")
+                    }
                 }
             }
         }
@@ -1478,7 +1399,7 @@ private fun PlaybackEndedCard(
 }
 
 @Composable
-private fun TheaterErrorCard(
+private fun PlayerErrorCard(
     message: String,
     showFfplayInstaller: Boolean,
     showSwitchEngine: Boolean,
@@ -1488,27 +1409,28 @@ private fun TheaterErrorCard(
     onFfplayInstalled: () -> Unit,
     onPlayNext: () -> Unit
 ) {
+    val cs = MaterialTheme.colorScheme
     Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = TvChrome,
-        border = BorderStroke(1.dp, TvChromeBorder),
+        shape = RoundedCornerShape(16.dp),
+        color = cs.surfaceContainer.copy(alpha = 0.96f),
+        border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.5f)),
         modifier = Modifier.padding(24.dp)
     ) {
         Column(
-            modifier = Modifier.padding(24.dp).width(420.dp),
+            modifier = Modifier.padding(24.dp).width(400.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(
                 text = "视频加载遇到问题",
-                color = TvTextPrimary,
+                color = cs.onSurface,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold
             )
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(8.dp))
             Text(
                 text = message,
-                color = TvTextSecondary,
-                style = MaterialTheme.typography.bodyMedium,
+                color = cs.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall,
                 textAlign = TextAlign.Center
             )
             Spacer(Modifier.height(16.dp))
@@ -1516,25 +1438,18 @@ private fun TheaterErrorCard(
                 InlineFfplayDownloadButton(onInstalled = onFfplayInstalled)
                 Spacer(Modifier.height(10.dp))
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Button(
-                    onClick = onRetry,
-                    colors = ButtonDefaults.buttonColors(containerColor = TvAccent, contentColor = Color.White)
-                ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = onRetry) {
                     Text("重试")
                 }
                 if (showSwitchEngine) {
-                    OutlinedButton(
-                        onClick = onSwitchEngine,
-                        border = BorderStroke(1.dp, TvChromeBorder),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = TvTextPrimary)
-                    ) {
+                    OutlinedButton(onClick = onSwitchEngine) {
                         Text("切换引擎")
                     }
                 }
                 if (hasNextEpisode) {
                     TextButton(onClick = onPlayNext) {
-                        Text("下一集", color = TvGold)
+                        Text("下一集")
                     }
                 }
             }
@@ -1547,34 +1462,35 @@ private fun InlineFfplayInstallerCard(
     onInstalled: () -> Unit,
     onUseBuiltin: () -> Unit
 ) {
+    val cs = MaterialTheme.colorScheme
     Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = TvChrome,
-        border = BorderStroke(1.dp, TvChromeBorder),
+        shape = RoundedCornerShape(16.dp),
+        color = cs.surfaceContainer.copy(alpha = 0.96f),
+        border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.5f)),
         modifier = Modifier.padding(24.dp)
     ) {
         Column(
-            modifier = Modifier.padding(24.dp).width(420.dp),
+            modifier = Modifier.padding(24.dp).width(400.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(
                 text = "安装 FFmpeg 流式播放引擎",
-                color = TvTextPrimary,
+                color = cs.onSurface,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold
             )
             Spacer(Modifier.height(8.dp))
             Text(
                 text = "下载 FFmpeg 精简版到应用私有目录（不修改系统环境变量），即可直接边下边播网盘 4K / MKV / MP4 / AVI 等全格式视频。",
-                color = TvTextSecondary,
+                color = cs.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall,
                 textAlign = TextAlign.Center
             )
             Spacer(Modifier.height(16.dp))
             InlineFfplayDownloadButton(onInstalled = onInstalled)
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(6.dp))
             TextButton(onClick = onUseBuiltin) {
-                Text("暂不下载，改用内置播放器", color = TvTextSecondary)
+                Text("改用内置播放器")
             }
         }
     }
@@ -1582,6 +1498,7 @@ private fun InlineFfplayInstallerCard(
 
 @Composable
 private fun InlineFfplayDownloadButton(onInstalled: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
     var downloading by remember { mutableStateOf(false) }
     var read by remember { mutableStateOf(0L) }
@@ -1597,22 +1514,18 @@ private fun InlineFfplayDownloadButton(onInstalled: () -> Unit) {
             if (total > 0L) {
                 LinearProgressIndicator(
                     progress = { (read.toFloat() / total.toFloat()).coerceIn(0f, 1f) },
-                    color = TvAccent,
-                    trackColor = TvCardBg,
-                    modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp))
+                    modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp))
                 )
             } else {
                 LinearProgressIndicator(
-                    color = TvAccent,
-                    trackColor = TvCardBg,
-                    modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp))
+                    modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp))
                 )
             }
             Spacer(Modifier.height(6.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = if (total > 0L) "已下载 ${formatBytes(read)} / ${formatBytes(total)}" else "已下载 ${formatBytes(read)}",
-                    color = TvTextSecondary,
+                    color = cs.onSurfaceVariant,
                     style = MaterialTheme.typography.labelSmall
                 )
                 Spacer(Modifier.width(8.dp))
@@ -1620,7 +1533,7 @@ private fun InlineFfplayDownloadButton(onInstalled: () -> Unit) {
                     onClick = { job?.cancel() },
                     contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
                 ) {
-                    Text("取消", color = TvGold, style = MaterialTheme.typography.labelSmall)
+                    Text("取消", style = MaterialTheme.typography.labelSmall)
                 }
             }
         } else {
@@ -1646,21 +1559,20 @@ private fun InlineFfplayDownloadButton(onInstalled: () -> Unit) {
                             downloading = false
                         }
                     }
-                },
-                colors = ButtonDefaults.buttonColors(containerColor = TvAccent, contentColor = Color.White)
+                }
             ) {
                 Text("一键下载 FFmpeg 精简版（约 60 MB）")
             }
         }
         if (!errMsg.isNullOrBlank()) {
             Spacer(Modifier.height(4.dp))
-            Text(errMsg!!, color = Color(0xFFFF7B7B), style = MaterialTheme.typography.labelSmall)
+            Text(errMsg!!, color = cs.error, style = MaterialTheme.typography.labelSmall)
         }
     }
 }
 
 // =========================================================================
-// 右侧腾讯视频风格选集抽屉（方格选集 / 列表选集 / 搜索 / 正倒序 / 进度记忆）
+// 右侧极简选集抽屉（默认收起，随软件主题自动适配浅/深色与种子色）
 // =========================================================================
 
 @Composable
@@ -1680,6 +1592,7 @@ private fun EpisodeDrawer(
     onSelectEpisode: (Int) -> Unit,
     onCloseDrawer: () -> Unit
 ) {
+    val cs = MaterialTheme.colorScheme
     val indexedItems = remember(playlist, reversed, query) {
         val base = playlist.mapIndexed { idx, file -> idx to file }
         val ordered = if (reversed) base.reversed() else base
@@ -1698,12 +1611,12 @@ private fun EpisodeDrawer(
         }
     }
 
-    Row(modifier = Modifier.fillMaxHeight().width(304.dp)) {
-        Box(Modifier.width(1.dp).fillMaxHeight().background(TvChromeBorder))
+    Row(modifier = Modifier.fillMaxHeight().width(288.dp)) {
+        Box(Modifier.width(1.dp).fillMaxHeight().background(cs.outlineVariant.copy(alpha = 0.45f)))
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(TvDrawerBg)
+                .background(cs.surfaceContainerLow)
                 .padding(12.dp)
         ) {
             // 抽屉标题行
@@ -1714,13 +1627,13 @@ private fun EpisodeDrawer(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "选集",
-                        color = TvTextPrimary,
+                        color = cs.onSurface,
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
                         text = "$folderTitle · 共 ${playlist.size} 集",
-                        color = TvTextMuted,
+                        color = cs.onSurfaceVariant,
                         style = MaterialTheme.typography.labelSmall,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -1730,7 +1643,7 @@ private fun EpisodeDrawer(
                     Icon(
                         imageVector = PlayerIcons.SwapVert,
                         contentDescription = if (reversed) "切换正序" else "切换倒序",
-                        tint = if (reversed) TvAccent else TvTextSecondary,
+                        tint = if (reversed) cs.primary else cs.onSurfaceVariant,
                         modifier = Modifier.size(18.dp)
                     )
                 }
@@ -1738,7 +1651,7 @@ private fun EpisodeDrawer(
                     Icon(
                         imageVector = if (gridMode) Icons.AutoMirrored.Outlined.ViewList else Icons.Outlined.GridView,
                         contentDescription = if (gridMode) "切换列表视图" else "切换方格视图",
-                        tint = TvTextSecondary,
+                        tint = cs.onSurfaceVariant,
                         modifier = Modifier.size(18.dp)
                     )
                 }
@@ -1746,42 +1659,44 @@ private fun EpisodeDrawer(
                     Icon(
                         Icons.Rounded.Close,
                         contentDescription = "收起选集",
-                        tint = TvTextMuted,
+                        tint = cs.onSurfaceVariant,
                         modifier = Modifier.size(16.dp)
                     )
                 }
             }
 
-            // 剧集超过 6 集时显示紧凑搜索栏
             if (playlist.size > 6) {
                 Spacer(Modifier.height(8.dp))
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(34.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(TvCardBg)
-                        .border(1.dp, TvChromeBorder, RoundedCornerShape(8.dp))
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(cs.surfaceContainerHigh)
                         .padding(horizontal = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
                         PlayerIcons.Search,
                         contentDescription = null,
-                        tint = TvTextMuted,
+                        tint = cs.onSurfaceVariant,
                         modifier = Modifier.size(15.dp)
                     )
                     Spacer(Modifier.width(6.dp))
                     Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                         if (query.isEmpty()) {
-                            Text("搜索剧集名称或集数…", color = TvTextMuted, style = MaterialTheme.typography.labelMedium)
+                            Text(
+                                "搜索剧集…",
+                                color = cs.onSurfaceVariant.copy(alpha = 0.7f),
+                                style = MaterialTheme.typography.labelMedium
+                            )
                         }
                         BasicTextField(
                             value = query,
                             onValueChange = onQueryChange,
                             singleLine = true,
-                            textStyle = TextStyle(color = TvTextPrimary, fontSize = 12.sp),
-                            cursorBrush = SolidColor(TvAccent),
+                            textStyle = TextStyle(color = cs.onSurface, fontSize = 12.sp),
+                            cursorBrush = SolidColor(cs.primary),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .onFocusChanged { onSearchFocusChange(it.isFocused) }
@@ -1791,7 +1706,7 @@ private fun EpisodeDrawer(
                         Icon(
                             Icons.Rounded.Close,
                             contentDescription = "清空搜索",
-                            tint = TvTextMuted,
+                            tint = cs.onSurfaceVariant,
                             modifier = Modifier
                                 .size(15.dp)
                                 .clickable { onQueryChange("") }
@@ -1804,10 +1719,9 @@ private fun EpisodeDrawer(
 
             if (indexedItems.isEmpty()) {
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    Text("未匹配到相关剧集", color = TvTextMuted, style = MaterialTheme.typography.bodySmall)
+                    Text("未匹配到相关剧集", color = cs.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                 }
             } else if (gridMode) {
-                // 腾讯视频经典方格选集
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(4),
                     modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -1820,13 +1734,13 @@ private fun EpisodeDrawer(
                         val label = NetdiskVideoCatalog.shortEpisodeLabel(file.fname, idx)
                         Box(
                             modifier = Modifier
-                                .height(46.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(if (active) TvAccentSoft else TvCardBg)
+                                .height(42.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (active) cs.primaryContainer else cs.surfaceContainerHigh)
                                 .border(
-                                    width = if (active) 1.5.dp else 1.dp,
-                                    color = if (active) TvAccent else Color.Transparent,
-                                    shape = RoundedCornerShape(8.dp)
+                                    width = if (active) 1.dp else 0.dp,
+                                    color = if (active) cs.primary else Color.Transparent,
+                                    shape = RoundedCornerShape(10.dp)
                                 )
                                 .clickable { onSelectEpisode(idx) }
                         ) {
@@ -1838,15 +1752,15 @@ private fun EpisodeDrawer(
                                     Icon(
                                         Icons.Rounded.PlayArrow,
                                         contentDescription = null,
-                                        tint = TvAccent,
+                                        tint = cs.onPrimaryContainer,
                                         modifier = Modifier.size(14.dp)
                                     )
                                 }
                                 Text(
                                     text = label,
-                                    color = if (active) TvGold else TvTextPrimary,
+                                    color = if (active) cs.onPrimaryContainer else cs.onSurface,
                                     style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
                                 )
                             }
                             if (rec != null && (rec.completed || rec.progressFraction > 0.02f)) {
@@ -1854,32 +1768,31 @@ private fun EpisodeDrawer(
                                     modifier = Modifier
                                         .align(Alignment.BottomStart)
                                         .fillMaxWidth(if (rec.completed) 1f else rec.progressFraction)
-                                        .height(2.5.dp)
-                                        .background(if (active) TvAccent else TvGold.copy(alpha = 0.65f))
+                                        .height(2.dp)
+                                        .background(if (active) cs.primary else cs.primary.copy(alpha = 0.55f))
                                 )
                             }
                         }
                     }
                 }
-                // 方格模式底部显示当前选中集完整标题
                 playlist.getOrNull(currentIndex)?.let { activeFile ->
                     Spacer(Modifier.height(8.dp))
                     Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = TvCardBg,
+                        shape = RoundedCornerShape(10.dp),
+                        color = cs.surfaceContainer,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(modifier = Modifier.padding(10.dp)) {
                             Text(
                                 text = "正在播放 · 第 ${currentIndex + 1} 集",
-                                color = TvAccent,
+                                color = cs.primary,
                                 style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.Medium
                             )
                             Spacer(Modifier.height(2.dp))
                             Text(
                                 text = NetdiskVideoCatalog.displayTitle(activeFile.fname),
-                                color = TvTextPrimary,
+                                color = cs.onSurface,
                                 style = MaterialTheme.typography.bodySmall,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
@@ -1888,7 +1801,6 @@ private fun EpisodeDrawer(
                     }
                 }
             } else {
-                // 详细列表选集
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -1899,12 +1811,8 @@ private fun EpisodeDrawer(
                         val rec = historySnapshot[VideoPlaybackHistory.shared.keyOf(shareId, file.fid)]
                         Surface(
                             onClick = { onSelectEpisode(idx) },
-                            shape = RoundedCornerShape(9.dp),
-                            color = if (active) TvAccentSoft else TvCardBg,
-                            border = BorderStroke(
-                                width = if (active) 1.dp else 0.5.dp,
-                                color = if (active) TvAccent else TvChromeBorder
-                            ),
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (active) cs.primaryContainer else cs.surfaceContainer,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column {
@@ -1914,24 +1822,23 @@ private fun EpisodeDrawer(
                                 ) {
                                     Box(
                                         modifier = Modifier
-                                            .size(26.dp)
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .background(if (active) TvAccent else TvCardHover),
+                                            .size(24.dp)
+                                            .clip(CircleShape)
+                                            .background(if (active) cs.primary else cs.surfaceContainerHighest),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         if (active) {
                                             Icon(
                                                 Icons.Rounded.PlayArrow,
                                                 contentDescription = null,
-                                                tint = Color.White,
-                                                modifier = Modifier.size(16.dp)
+                                                tint = cs.onPrimary,
+                                                modifier = Modifier.size(14.dp)
                                             )
                                         } else {
                                             Text(
                                                 text = "${idx + 1}",
-                                                color = TvTextSecondary,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.Medium
+                                                color = cs.onSurfaceVariant,
+                                                style = MaterialTheme.typography.labelSmall
                                             )
                                         }
                                     }
@@ -1939,13 +1846,12 @@ private fun EpisodeDrawer(
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             text = NetdiskVideoCatalog.displayTitle(file.fname),
-                                            color = if (active) TvGold else TvTextPrimary,
+                                            color = if (active) cs.onPrimaryContainer else cs.onSurface,
                                             style = MaterialTheme.typography.bodySmall,
                                             fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                                             maxLines = 2,
                                             overflow = TextOverflow.Ellipsis
                                         )
-                                        Spacer(Modifier.height(2.dp))
                                         val meta = buildString {
                                             if (file.fsize > 0L) append(formatSize(file.fsize))
                                             when {
@@ -1964,9 +1870,10 @@ private fun EpisodeDrawer(
                                             }
                                         }
                                         if (meta.isNotBlank()) {
+                                            Spacer(Modifier.height(2.dp))
                                             Text(
                                                 text = meta,
-                                                color = if (active) TvAccent else TvTextMuted,
+                                                color = if (active) cs.primary else cs.onSurfaceVariant,
                                                 style = MaterialTheme.typography.labelSmall
                                             )
                                         }
@@ -1977,7 +1884,7 @@ private fun EpisodeDrawer(
                                         modifier = Modifier
                                             .fillMaxWidth(if (rec.completed) 1f else rec.progressFraction)
                                             .height(2.dp)
-                                            .background(if (active) TvAccent else TvGold.copy(alpha = 0.55f))
+                                            .background(if (active) cs.primary else cs.primary.copy(alpha = 0.5f))
                                     )
                                 }
                             }
@@ -1990,9 +1897,10 @@ private fun EpisodeDrawer(
 }
 
 // =========================================================================
-// 智能提示条 + 功能面板展开区（位于视频视口之外，永不被原生画面遮挡）
+// 轻量化提示条与展开面板（位于控制条上方，跟随主题色）
 // =========================================================================
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PlayerSmartStripArea(
     autoNextTarget: ShareFile?,
@@ -2016,6 +1924,7 @@ private fun PlayerSmartStripArea(
     onFfplayInstalled: () -> Unit,
     onCloseStrip: () -> Unit
 ) {
+    val cs = MaterialTheme.colorScheme
     val hasBanner = autoNextTarget != null || resumeBannerMs != null ||
         feedbackToast != null || activeStrip != PlayerStrip.NONE
 
@@ -2027,28 +1936,28 @@ private fun PlayerSmartStripArea(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Color(0xFF181B25))
+                .background(cs.surfaceContainerLow)
         ) {
-            Box(Modifier.fillMaxWidth().height(1.dp).background(TvChromeBorder))
+            HorizontalDivider(thickness = 1.dp, color = cs.outlineVariant.copy(alpha = 0.45f))
             when {
                 // 优先级 1：自动连播 3 秒倒计时条
                 autoNextTarget != null -> {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                            .padding(horizontal = 14.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(8.dp)
+                                .size(7.dp)
                                 .clip(CircleShape)
-                                .background(TvAccent)
+                                .background(cs.primary)
                         )
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            text = "${autoNextSeconds} 秒后自动连播下一集：${NetdiskVideoCatalog.displayTitle(autoNextTarget.fname)}",
-                            color = TvTextPrimary,
+                            text = "${autoNextSeconds} 秒后自动播放下一集：${NetdiskVideoCatalog.displayTitle(autoNextTarget.fname)}",
+                            color = cs.onSurface,
                             style = MaterialTheme.typography.bodySmall,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -2057,38 +1966,37 @@ private fun PlayerSmartStripArea(
                         Spacer(Modifier.width(8.dp))
                         Button(
                             onClick = onPlayAutoNextNow,
-                            colors = ButtonDefaults.buttonColors(containerColor = TvAccent, contentColor = Color.White),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
                             modifier = Modifier.height(28.dp)
                         ) {
                             Text("立即播放", style = MaterialTheme.typography.labelSmall)
                         }
-                        Spacer(Modifier.width(6.dp))
+                        Spacer(Modifier.width(4.dp))
                         TextButton(
                             onClick = onCancelAutoNext,
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                             modifier = Modifier.height(28.dp)
                         ) {
-                            Text("取消", color = TvTextSecondary, style = MaterialTheme.typography.labelSmall)
+                            Text("取消", style = MaterialTheme.typography.labelSmall)
                         }
                     }
                 }
 
-                // 优先级 2：展开的设置条（倍速 / 连播模式 / 画面比例 / 引擎 / 快捷键）
+                // 优先级 2：展开的设置条（倍速 / 连播 / 更多设置）
                 activeStrip != PlayerStrip.NONE -> {
                     when (activeStrip) {
-                        PlayerStrip.SPEED -> StripRow("播放倍速", onCloseStrip) {
+                        PlayerStrip.SPEED -> StripRow("倍速", onCloseStrip) {
                             FfplayPlaybackMath.SUPPORTED_RATES.forEach { r ->
                                 val selected = abs(rate - r) < 0.01
                                 StripOptionChip(
-                                    label = if (abs(r - 1.0) < 0.01) "1.0x 原速" else "${formatPlayerRate(r)}x",
+                                    label = if (abs(r - 1.0) < 0.01) "1.0x" else "${formatPlayerRate(r)}x",
                                     selected = selected,
                                     onClick = { onPickRate(r) }
                                 )
                             }
                         }
 
-                        PlayerStrip.PLAY_MODE -> StripRow("连播模式", onCloseStrip) {
+                        PlayerStrip.PLAY_MODE -> StripRow("连播", onCloseStrip) {
                             VideoPlayMode.entries.forEach { m ->
                                 StripOptionChip(
                                     label = m.label,
@@ -2098,64 +2006,76 @@ private fun PlayerSmartStripArea(
                             }
                         }
 
-                        PlayerStrip.ASPECT -> StripRow("画面比例", onCloseStrip) {
-                            VideoAspectMode.entries.forEach { a ->
-                                StripOptionChip(
-                                    label = a.label,
-                                    selected = aspectMode == a,
-                                    onClick = { onPickAspectMode(a) }
-                                )
-                            }
-                        }
-
-                        PlayerStrip.ENGINE -> {
+                        PlayerStrip.MORE -> {
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text("播放引擎", color = TvTextSecondary, style = MaterialTheme.typography.labelMedium)
-                                    Spacer(Modifier.width(12.dp))
-                                    StripOptionChip(
-                                        label = if (ffplayExePresent) "FFplay 流式（推荐·全格式）" else "FFplay 流式（未安装）",
-                                        selected = useFfplay && ffplayExePresent,
-                                        onClick = { onSelectEngine(true) }
-                                    )
-                                    Spacer(Modifier.width(8.dp))
-                                    StripOptionChip(
-                                        label = "内置 JavaFX（MP4 兜底）",
-                                        selected = !useFfplay || !ffplayExePresent,
-                                        onClick = { onSelectEngine(false) }
-                                    )
-                                    Spacer(Modifier.weight(1f))
-                                    IconButton(onClick = onCloseStrip, modifier = Modifier.size(28.dp)) {
-                                        Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = TvTextMuted, modifier = Modifier.size(16.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("画面", color = cs.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+                                    Spacer(Modifier.width(10.dp))
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        VideoAspectMode.entries.forEach { a ->
+                                            StripOptionChip(
+                                                label = a.label,
+                                                selected = aspectMode == a,
+                                                onClick = { onPickAspectMode(a) }
+                                            )
+                                        }
+                                    }
+                                    IconButton(onClick = onCloseStrip, modifier = Modifier.size(26.dp)) {
+                                        Icon(
+                                            Icons.Rounded.Close,
+                                            contentDescription = "收起",
+                                            tint = cs.onSurfaceVariant,
+                                            modifier = Modifier.size(16.dp)
+                                        )
                                     }
                                 }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("引擎", color = cs.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+                                    Spacer(Modifier.width(10.dp))
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        StripOptionChip(
+                                            label = if (ffplayExePresent) "FFplay 流式" else "FFplay（未安装）",
+                                            selected = useFfplay && ffplayExePresent,
+                                            onClick = { onSelectEngine(true) }
+                                        )
+                                        StripOptionChip(
+                                            label = "内置播放器",
+                                            selected = !useFfplay || !ffplayExePresent,
+                                            onClick = { onSelectEngine(false) }
+                                        )
+                                    }
+                                }
+
                                 if (!ffplayExePresent) {
-                                    Spacer(Modifier.height(8.dp))
                                     InlineFfplayDownloadButton(onInstalled = onFfplayInstalled)
                                 }
-                            }
-                        }
 
-                        PlayerStrip.SHORTCUTS -> {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
                                 Text(
-                                    text = "快捷键：Space 播放/暂停  ·  ←/→ 快退/快进10s（Shift+30s）  ·  ↑/↓ 音量  ·  M 静音  ·  [/] 倍速  ·  P/N 上/下一集  ·  L 选集  ·  F 全屏  ·  Esc 退出",
-                                    color = TvTextSecondary,
+                                    text = "快捷键：Space 播放/暂停 · ←/→ 快退/快进 · ↑/↓ 音量 · M 静音 · [/] 倍速 · P/N 切集 · L 选集 · F 全屏",
+                                    color = cs.onSurfaceVariant,
                                     style = MaterialTheme.typography.labelSmall,
-                                    modifier = Modifier.weight(1f)
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
-                                IconButton(onClick = onCloseStrip, modifier = Modifier.size(26.dp)) {
-                                    Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = TvTextMuted, modifier = Modifier.size(15.dp))
-                                }
                             }
                         }
 
@@ -2168,12 +2088,12 @@ private fun PlayerSmartStripArea(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 6.dp),
+                            .padding(horizontal = 14.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "已为您从 ${formatTime(resumeBannerMs)} 继续播放",
-                            color = TvTextPrimary,
+                            text = "已从 ${formatTime(resumeBannerMs)} 继续播放",
+                            color = cs.onSurface,
                             style = MaterialTheme.typography.labelMedium,
                             modifier = Modifier.weight(1f)
                         )
@@ -2182,10 +2102,15 @@ private fun PlayerSmartStripArea(
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                             modifier = Modifier.height(26.dp)
                         ) {
-                            Text("从头播放", color = TvAccent, style = MaterialTheme.typography.labelMedium)
+                            Text("从头播放", style = MaterialTheme.typography.labelMedium)
                         }
                         IconButton(onClick = onDismissResume, modifier = Modifier.size(24.dp)) {
-                            Icon(Icons.Rounded.Close, contentDescription = "关闭提示", tint = TvTextMuted, modifier = Modifier.size(14.dp))
+                            Icon(
+                                Icons.Rounded.Close,
+                                contentDescription = "关闭提示",
+                                tint = cs.onSurfaceVariant,
+                                modifier = Modifier.size(14.dp)
+                            )
                         }
                     }
                 }
@@ -2195,14 +2120,14 @@ private fun PlayerSmartStripArea(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 6.dp),
+                            .padding(horizontal = 14.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Box(Modifier.size(6.dp).clip(CircleShape).background(TvAccent))
+                        Box(Modifier.size(6.dp).clip(CircleShape).background(cs.primary))
                         Spacer(Modifier.width(8.dp))
                         Text(
                             text = feedbackToast,
-                            color = TvTextPrimary,
+                            color = cs.onSurface,
                             style = MaterialTheme.typography.labelMedium
                         )
                     }
@@ -2218,19 +2143,25 @@ private fun StripRow(
     onClose: () -> Unit,
     content: @Composable () -> Unit
 ) {
+    val cs = MaterialTheme.colorScheme
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 7.dp),
+            .padding(horizontal = 14.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Text(label, color = TvTextSecondary, style = MaterialTheme.typography.labelMedium)
+        Text(label, color = cs.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
         Spacer(Modifier.width(4.dp))
         content()
         Spacer(Modifier.weight(1f))
-        IconButton(onClick = onClose, modifier = Modifier.size(28.dp)) {
-            Icon(Icons.Rounded.Close, contentDescription = "收起", tint = TvTextMuted, modifier = Modifier.size(16.dp))
+        IconButton(onClick = onClose, modifier = Modifier.size(26.dp)) {
+            Icon(
+                Icons.Rounded.Close,
+                contentDescription = "收起",
+                tint = cs.onSurfaceVariant,
+                modifier = Modifier.size(16.dp)
+            )
         }
     }
 }
@@ -2241,33 +2172,32 @@ private fun StripOptionChip(
     selected: Boolean,
     onClick: () -> Unit
 ) {
+    val cs = MaterialTheme.colorScheme
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(16.dp),
-        color = if (selected) TvAccent else TvCardBg,
-        border = BorderStroke(1.dp, if (selected) TvAccent else TvChromeBorder)
+        color = if (selected) cs.primary else cs.surfaceContainerHigh
     ) {
         Text(
             text = label,
-            color = if (selected) Color.White else TvTextPrimary,
+            color = if (selected) cs.onPrimary else cs.onSurface,
             style = MaterialTheme.typography.labelMedium,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+            fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 4.dp)
         )
     }
 }
 
 // =========================================================================
-// 底部腾讯视频风格控制底座（全宽橙色进度条 + 播放/选集/倍速/连播/音量/全屏）
+// 极简底部控制条（遵循 Material 3 主题色，干净克制）
 // =========================================================================
 
 @Composable
-private fun PlayerBottomDock(
+private fun MinimalPlayerBottomDock(
     engine: NetdiskPlaybackEngine?,
     volume: Float,
     rate: Double,
     playMode: VideoPlayMode,
-    aspectMode: VideoAspectMode,
     episodeIndex: Int,
     episodeCount: Int,
     drawerOpen: Boolean,
@@ -2278,10 +2208,10 @@ private fun PlayerBottomDock(
     onVolumeChange: (Float) -> Unit,
     onToggleStrip: (PlayerStrip) -> Unit,
     onToggleDrawer: () -> Unit,
-    onDownloadCurrent: () -> Unit,
     onToggleFullscreen: () -> Unit,
     onDraggingChange: (Boolean) -> Unit = {}
 ) {
+    val cs = MaterialTheme.colorScheme
     var dragging by remember { mutableStateOf(false) }
     var dragFraction by remember { mutableStateOf(0f) }
 
@@ -2292,19 +2222,22 @@ private fun PlayerBottomDock(
     val playing = engine?.playing == true
     val muted = engine?.muted == true
 
-    Surface(color = TvChrome, modifier = Modifier.fillMaxWidth()) {
+    Surface(
+        color = cs.surface,
+        contentColor = cs.onSurface,
+        modifier = Modifier.fillMaxWidth()
+    ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            Box(Modifier.fillMaxWidth().height(1.dp).background(TvChromeBorder))
+            HorizontalDivider(thickness = 1.dp, color = cs.outlineVariant.copy(alpha = 0.45f))
 
-            // 进度条行（含拖动实时时间预览）
+            // 纤细进度条行
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 14.dp, end = 14.dp, top = 4.dp),
+                    .padding(start = 12.dp, end = 12.dp, top = 2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                    // 后台缓冲进度底轨（JavaFX 兜底模式下直观显示缓冲进度）
                     val buffered = engine?.bufferedFraction ?: 0f
                     if (buffered > 0.01f) {
                         Box(
@@ -2313,13 +2246,13 @@ private fun PlayerBottomDock(
                                 .padding(horizontal = 8.dp)
                                 .height(3.dp)
                                 .clip(RoundedCornerShape(2.dp))
-                                .background(TvCardBg)
+                                .background(cs.surfaceContainerHighest)
                         ) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth(buffered.coerceIn(0f, 1f))
                                     .fillMaxHeight()
-                                    .background(Color(0xFF4A5168))
+                                    .background(cs.primary.copy(alpha = 0.35f))
                             )
                         }
                     }
@@ -2337,36 +2270,40 @@ private fun PlayerBottomDock(
                         },
                         enabled = seekable,
                         colors = SliderDefaults.colors(
-                            thumbColor = Color.White,
-                            activeTrackColor = TvAccent,
-                            inactiveTrackColor = Color(0xFF2D3244),
-                            disabledThumbColor = TvTextMuted,
-                            disabledActiveTrackColor = TvTextMuted,
-                            disabledInactiveTrackColor = Color(0xFF242836)
+                            thumbColor = cs.primary,
+                            activeTrackColor = cs.primary,
+                            inactiveTrackColor = cs.surfaceContainerHighest,
+                            disabledThumbColor = cs.outline.copy(alpha = 0.5f),
+                            disabledActiveTrackColor = cs.outline.copy(alpha = 0.4f),
+                            disabledInactiveTrackColor = cs.surfaceContainerHigh
                         ),
-                        modifier = Modifier.fillMaxWidth().height(24.dp)
+                        modifier = Modifier.fillMaxWidth().height(22.dp)
                     )
                 }
                 if (dragging && seekable) {
                     Spacer(Modifier.width(8.dp))
-                    TopPillBadge(
-                        text = "${formatTime(displayPosMs)} / ${formatTime(durationMs)}",
-                        bgColor = TvAccent,
-                        textColor = Color.White,
-                        mono = true
-                    )
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = cs.primaryContainer
+                    ) {
+                        Text(
+                            text = "${formatTime(displayPosMs)} / ${formatTime(durationMs)}",
+                            color = cs.onPrimaryContainer,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                        )
+                    }
                 }
             }
 
-            // 主控制按钮行
+            // 主控制行（简洁、留白均衡）
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(50.dp)
+                    .height(46.dp)
                     .padding(horizontal = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // 上一集
                 if (episodeCount > 1) {
                     DockIconButton(
                         icon = PlayerIcons.SkipPrevious,
@@ -2376,24 +2313,22 @@ private fun PlayerBottomDock(
                     )
                 }
 
-                // 播放 / 暂停（腾讯视频风格突出按钮）
-                Surface(
+                // 播放 / 暂停（Material 3 柔和圆钮）
+                FilledTonalIconButton(
                     onClick = { engine?.togglePlay() },
-                    shape = CircleShape,
-                    color = TvAccent,
-                    modifier = Modifier.size(36.dp)
+                    colors = IconButtonDefaults.filledTonalIconButtonColors(
+                        containerColor = cs.primaryContainer,
+                        contentColor = cs.onPrimaryContainer
+                    ),
+                    modifier = Modifier.size(34.dp)
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescription = if (playing) "暂停 (Space)" else "播放 (Space)",
-                            tint = Color.White,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
+                    Icon(
+                        imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = if (playing) "暂停 (Space)" else "播放 (Space)",
+                        modifier = Modifier.size(20.dp)
+                    )
                 }
 
-                // 下一集
                 if (episodeCount > 1) {
                     DockIconButton(
                         icon = PlayerIcons.SkipNext,
@@ -2403,32 +2338,17 @@ private fun PlayerBottomDock(
                     )
                 }
 
-                // 快退 / 快进 10 秒
-                DockIconButton(
-                    icon = PlayerIcons.FastRewind,
-                    description = "快退 10 秒 (←)",
-                    enabled = engine != null,
-                    onClick = { engine?.seekRelative(-10_000L) }
-                )
-                DockIconButton(
-                    icon = PlayerIcons.FastForward,
-                    description = "快进 10 秒 (→)",
-                    enabled = engine != null,
-                    onClick = { engine?.seekRelative(10_000L) }
-                )
+                Spacer(Modifier.width(8.dp))
 
-                Spacer(Modifier.width(6.dp))
-
-                // 时间显示
                 Text(
                     text = "${formatTime(displayPosMs)} / ${if (seekable) formatTime(durationMs) else "--:--"}",
-                    color = TvTextPrimary,
+                    color = cs.onSurfaceVariant,
                     style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace)
                 )
 
                 Spacer(Modifier.weight(1f))
 
-                // 音量控制（静音 + 滑块）
+                // 静音 + 紧凑音量滑块
                 DockIconButton(
                     icon = if (muted || volume <= 0.001f) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
                     description = if (muted) "取消静音 (M)" else "静音 (M)",
@@ -2440,62 +2360,45 @@ private fun PlayerBottomDock(
                     onValueChange = onVolumeChange,
                     enabled = engine != null,
                     colors = SliderDefaults.colors(
-                        thumbColor = Color.White,
-                        activeTrackColor = TvAccent,
-                        inactiveTrackColor = Color(0xFF2F3447)
+                        thumbColor = cs.primary,
+                        activeTrackColor = cs.primary,
+                        inactiveTrackColor = cs.surfaceContainerHighest
                     ),
-                    modifier = Modifier.width(78.dp).height(24.dp)
+                    modifier = Modifier.width(68.dp).height(22.dp)
                 )
 
-                Spacer(Modifier.width(8.dp))
+                Spacer(Modifier.width(6.dp))
 
-                // 倍速按钮
-                DockTextPill(
+                // 倍速（极简扁平按钮）
+                DockFlatButton(
                     text = if (abs(rate - 1.0) < 0.01) "倍速" else "${formatPlayerRate(rate)}x",
-                    icon = Icons.Rounded.Speed,
-                    highlighted = activeStrip == PlayerStrip.SPEED || abs(rate - 1.0) >= 0.01,
+                    active = activeStrip == PlayerStrip.SPEED || abs(rate - 1.0) >= 0.01,
                     onClick = { onToggleStrip(PlayerStrip.SPEED) }
                 )
 
-                Spacer(Modifier.width(6.dp))
-
-                // 连播模式按钮
-                DockTextPill(
+                // 连播模式
+                DockFlatButton(
                     text = playMode.shortLabel,
-                    icon = if (playMode == VideoPlayMode.REPEAT_ONE) PlayerIcons.RepeatOne else PlayerIcons.RepeatAll,
-                    highlighted = activeStrip == PlayerStrip.PLAY_MODE || playMode != VideoPlayMode.STOP_AFTER_ONE,
+                    active = activeStrip == PlayerStrip.PLAY_MODE || playMode != VideoPlayMode.STOP_AFTER_ONE,
                     onClick = { onToggleStrip(PlayerStrip.PLAY_MODE) }
                 )
 
-                Spacer(Modifier.width(6.dp))
-
-                // 画面比例按钮
-                DockTextPill(
-                    text = aspectMode.label,
-                    icon = PlayerIcons.AspectRatio,
-                    highlighted = activeStrip == PlayerStrip.ASPECT || aspectMode != VideoAspectMode.FIT,
-                    onClick = { onToggleStrip(PlayerStrip.ASPECT) }
-                )
-
-                // 选集抽屉按钮（多集时展示）
+                // 选集（多集时展示）
                 if (episodeCount > 1) {
-                    Spacer(Modifier.width(6.dp))
-                    DockTextPill(
+                    DockFlatButton(
                         text = "选集",
-                        icon = PlayerIcons.PlaylistPlay,
-                        highlighted = drawerOpen,
+                        active = drawerOpen,
                         onClick = onToggleDrawer
                     )
                 }
 
-                Spacer(Modifier.width(4.dp))
-
-                // 后台下载当前视频
+                // 更多（画面比例 / 引擎 / 快捷键收纳）
                 DockIconButton(
-                    icon = Icons.Outlined.Download,
-                    description = "后台下载当前视频",
+                    icon = Icons.Outlined.MoreVert,
+                    description = "更多设置（画面比例 / 播放引擎 / 快捷键）",
                     enabled = true,
-                    onClick = onDownloadCurrent
+                    active = activeStrip == PlayerStrip.MORE,
+                    onClick = { onToggleStrip(PlayerStrip.MORE) }
                 )
 
                 // 全屏 / 退出全屏
@@ -2515,8 +2418,10 @@ private fun DockIconButton(
     icon: ImageVector,
     description: String,
     enabled: Boolean,
+    active: Boolean = false,
     onClick: () -> Unit
 ) {
+    val cs = MaterialTheme.colorScheme
     IconButton(
         onClick = onClick,
         enabled = enabled,
@@ -2525,43 +2430,35 @@ private fun DockIconButton(
         Icon(
             imageVector = icon,
             contentDescription = description,
-            tint = if (enabled) TvTextPrimary else TvTextMuted,
-            modifier = Modifier.size(20.dp)
+            tint = when {
+                !enabled -> cs.outline.copy(alpha = 0.5f)
+                active -> cs.primary
+                else -> cs.onSurfaceVariant
+            },
+            modifier = Modifier.size(19.dp)
         )
     }
 }
 
 @Composable
-private fun DockTextPill(
+private fun DockFlatButton(
     text: String,
-    icon: ImageVector,
-    highlighted: Boolean,
+    active: Boolean,
     onClick: () -> Unit
 ) {
+    val cs = MaterialTheme.colorScheme
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(7.dp),
-        color = if (highlighted) TvAccentSoft else TvCardBg,
-        border = BorderStroke(1.dp, if (highlighted) TvAccent else Color.Transparent)
+        shape = RoundedCornerShape(8.dp),
+        color = if (active) cs.primaryContainer else Color.Transparent
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = if (highlighted) TvGold else TvTextSecondary,
-                modifier = Modifier.size(14.dp)
-            )
-            Spacer(Modifier.width(4.dp))
-            Text(
-                text = text,
-                color = if (highlighted) TvGold else TvTextPrimary,
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = if (highlighted) FontWeight.SemiBold else FontWeight.Medium
-            )
-        }
+        Text(
+            text = text,
+            color = if (active) cs.onPrimaryContainer else cs.onSurfaceVariant,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+        )
     }
 }
 
