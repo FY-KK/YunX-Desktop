@@ -2,22 +2,22 @@
 
 <img src="desktop/src/main/resources/icon.png" width="120" alt="云析 YunX-Desktop" />
 
-# 云析桌面版 · YunX-Desktop
+# 云析桌面版 · YunX-Desktop (改版)
 
-**粘贴分享链接，直接高速下载 —— 云析 YunX 官方 Windows 桌面版**
+**基于 [tidain/YunX-Desktop](https://github.com/tidain/YunX-Desktop) 的 Windows 桌面改版 —— 新增极简主题自适应网盘视频在线预览与连播播放器，支持每日自动同步上游并发布改版更新**
 
 网盘：夸克 / UC / 迅雷 / 百度 / 139 / 123 / 115 / 光鸭 / 蓝奏云 / 蓝奏云优享版；
 视频：哔哩哔哩 / 小红书 / 抖音 / 微博 / 快手 / AcFun / Pixiv；另支持磁力 / BT 种子 / ed2k 等 P2P 链接。
-Range 分片并发 + 断点续传，B 站高清自动合轨。
+Range 分片并发 + 断点续传，B 站高清自动合轨，网盘视频点击即播。
 
-[![Release](https://img.shields.io/github/v/release/tidain/YunX-Desktop?style=flat-square\&label=release\&color=4C8BF5)](https://github.com/tidain/YunX-Desktop/releases/latest)
-[![Stars](https://img.shields.io/github/stars/tidain/YunX-Desktop?style=flat-square\&logo=github\&color=4C8BF5)](https://github.com/tidain/YunX-Desktop/stargazers)
+[![Release](https://img.shields.io/github/v/release/FY-KK/YunX-Desktop?style=flat-square\&label=release\&color=4C8BF5)](https://github.com/FY-KK/YunX-Desktop/releases/latest)
+[![Upstream](https://img.shields.io/badge/upstream-tidain%2FYunX--Desktop-4C8BF5?style=flat-square\&logo=github)](https://github.com/tidain/YunX-Desktop)
 [![License](https://img.shields.io/badge/license-AGPL--3.0-blue?style=flat-square)](./LICENSE)
-[![Platform](https://img.shields.io/badge/platform-Windows-0078D6?style=flat-square\&logo=windows\&logoColor=white)](#构建)
+[![Platform](https://img.shields.io/badge/platform-Windows-0078D6?style=flat-square\&logo=windows\&logoColor=white)](#构建与发布产物)
 [![Kotlin](https://img.shields.io/badge/Kotlin-7F52FF?style=flat-square\&logo=kotlin\&logoColor=white)](https://kotlinlang.org/)
 [![Compose](https://img.shields.io/badge/Compose%20Multiplatform-Desktop-4285F4?style=flat-square\&logo=jetpackcompose\&logoColor=white)](https://www.jetbrains.com/lp/compose-multiplatform/)
 
-[下载最新版](https://github.com/tidain/YunX-Desktop/releases/latest) · [功能](docs/FEATURES.md) · [使用](docs/USAGE.md) · [浏览器插件](#浏览器插件) · [构建](docs/BUILD.md) · [常见问题](#常见问题) · [与安卓版差异](docs/UPSTREAM-DIFF.md)
+[下载改版最新版](https://github.com/FY-KK/YunX-Desktop/releases/latest) · [功能](#功能) · [自动同步与更新](#自动同步上游与改版自动更新) · [使用](#使用) · [浏览器插件](#浏览器插件) · [构建](#构建与发布产物) · [安卓改版](https://github.com/FY-KK/YunX)
 
 </div>
 
@@ -26,15 +26,14 @@ Range 分片并发 + 断点续传，B 站高清自动合轨。
 > **云析永远免费开源。** 如果你是在任何地方「花钱买到」的，说明你被骗了，请立即退款。
 > 任何收费版本均为二次打包的诈骗版本，与本项目无关。
 
-> **本项目使用 AGPL-3.0 开源协议。** 与安卓版 [CYQawa/YunX](https://github.com/CYQawa/YunX)
-> 同属云析项目；若你使用了本项目的代码，请同样以 AGPL-3.0 开放源代码。
+> **本项目基于 AGPL-3.0 协议开源**，派生自官方桌面版 [tidain/YunX-Desktop](https://github.com/tidain/YunX-Desktop)（安卓官方版见 [CYQawa/YunX](https://github.com/CYQawa/YunX)，安卓同款改版见 [FY-KK/YunX](https://github.com/FY-KK/YunX)）。
 
-## 简介
+## 简介与改版说明
 
-云析 YunX 的 **官方 Windows 桌面版**：粘贴**网盘分享链接**或**视频作品链接**，即可浏览内容、在线预览并直接高速下载，全程在电脑上完成；
-也支持**磁力 / BT 种子 / ed2k** 等 P2P 链接下载。
-网盘与视频平台都支持多账号（主账号 / 备注），登录凭证加密存本机，并可导出加密备份换机恢复。
-提供**免安装便携版**（整个文件夹拷走即用）与**安装版**（开始菜单 / 桌面快捷方式，可卸载）两种分发形式。
+本仓库是云析 Windows 桌面端（[tidain/YunX-Desktop](https://github.com/tidain/YunX-Desktop)）的**个人维护改版**，在完整保留原版全部解析、下载与系统集成能力的基础上新增：
+
+- **点击即播的极简网盘视频播放器**：解析网盘分享目录后点击视频直接开播（行尾保留一键下载按钮），界面 100% 跟随云析浅色/深色与自定义种子色；支持 Win32 无边框真全屏（鼠标静置自动隐藏悬浮控制栏）、自然剧集排序、默认收起的方格/列表选集抽屉、自动连播（3 秒倒计时）/单集循环/列表循环、`0.5x~3.0x` 倍速、画面比例、断点续播与全套快捷键。
+- **自动追更上游与软件内直接升级改版**：内置更新源已指向本仓库 [FY-KK/YunX-Desktop](https://github.com/FY-KK/YunX-Desktop)，GitHub Actions 每日自动合并上游最新代码并打包发布新版安装程序（`.exe`）与便携版（`.zip`），在软件内检查更新即可直接升级新版改版。
 
 ## 截图
 

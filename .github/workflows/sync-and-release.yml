@@ -255,7 +255,7 @@ jobs:
           } catch {}
 
           $header = @"
-          ### 云析桌面版（含网盘视频在线预览改版）$tag
+          ### YunX-Desktop $tag (改版)
 
           本版本自动同步自上游 [${{ env.UPSTREAM_REPO }}](https://github.com/${{ env.UPSTREAM_REPO }})，并完整内置**极简主题自适应网盘视频在线预览播放器**：
           - 网盘文件列表点击视频直接播放（行尾保留一键下载按钮），界面完整跟随云析浅色/深色与自定义主题色
@@ -284,13 +284,13 @@ jobs:
 
           if ($exists) {
             Write-Host "Release $tag 已存在，覆盖上传最新安装包与说明..."
-            gh release edit $tag --repo "${{ env.FORK_REPO }}" --notes-file $notesFile
+            gh release edit $tag --repo "${{ env.FORK_REPO }}" --title "YunX-Desktop $tag (改版)" --notes-file $notesFile
             if ($LASTEXITCODE -ne 0) { throw "更新 Release 说明失败" }
             gh release upload $tag $setupExe $portableZip --repo "${{ env.FORK_REPO }}" --clobber
           } else {
             $ghArgs = @("release", "create", $tag, $setupExe, $portableZip,
               "--repo", "${{ env.FORK_REPO }}",
-              "--title", "YunX-Desktop $tag (在线视频预览改版)",
+              "--title", "YunX-Desktop $tag (改版)",
               "--notes-file", $notesFile,
               "--target", "${{ needs.sync-and-check.outputs.commit_sha }}")
             if ($isPre) { $ghArgs += "--prerelease" }
